@@ -393,6 +393,7 @@ export function UserProfileDialog({
 
     setIsSaving(true);
     const updatedFullName = `${editFirstName.trim()} ${editLastName.trim()}`.trim() || currentUser.email;
+    const wasPetOwner = normalizeSyncVetRole(currentUser.role) === "Pet Owner";
 
     try {
       const { data, error } = await supabase
@@ -429,6 +430,29 @@ export function UserProfileDialog({
 
       await queryClient.invalidateQueries({ queryKey: ["users"] });
       queryClient.invalidateQueries({ queryKey: ["queue-users"] });
+
+      // Promoting a pet owner to staff makes their owner-only onboarding data
+      // (phone, address, emergency contact, pets, etc.) irrelevant and unsafe
+      // to keep in Clerk. Only the server can clear another user's metadata.
+      if (wasPetOwner && (editRole === "Administrator" || editRole === "Veterinarian")) {
+        try {
+          const cleanupResponse = await fetch("/api/users/clear-unsafe-metadata", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ targetUserId: currentUser.id }),
+          });
+
+          if (!cleanupResponse.ok) {
+            const payload = await cleanupResponse.json().catch(() => null);
+            throw new Error(payload?.error || `Request failed (${cleanupResponse.status})`);
+          }
+        } catch (cleanupErr: any) {
+          console.error("Clerk unsafeMetadata cleanup notice:", cleanupErr);
+          toast.warning("Role updated, but Clerk cleanup failed", {
+            description: cleanupErr?.message || "Pet-owner metadata was not removed from Clerk.",
+          });
+        }
+      }
 
       toast.success("User Profile Updated", {
         description: `Saved changes for ${updatedFullName}.`,
