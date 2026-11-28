@@ -440,9 +440,6 @@ export default function VaccineInventoryPage() {
 
       <PageMetricCards metrics={metrics} />
 
-      {/* ML Predictive Demand & Stockout Forecast */}
-      <InventoryForecastCard />
-
       <Card>
         <CardHeader className="px-6 py-4">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -672,6 +669,9 @@ export default function VaccineInventoryPage() {
           />
         </CardContent>
       </Card>
+
+      {/* ML Predictive Demand & Stockout Forecast */}
+      <InventoryForecastCard />
 
       {/* ── Batch Full Details & Edit State Right Sidebar Drawer ── */}
       <Sheet open={!!selectedBatch} onOpenChange={(open) => !open && setSelectedBatch(null)}>

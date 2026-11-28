@@ -9,7 +9,6 @@ import {
   Calendar,
   Layers,
   Package,
-  CheckCircle2,
 } from "lucide-react";
 import {
   Card,
@@ -48,6 +47,7 @@ interface ForecastItem {
   isAtRiskOfExpiring?: boolean;
   urgency: "HEALTHY" | "WARNING" | "CRITICAL";
   monthlyProjections?: MonthlyProjection[];
+  yearlyProjections?: MonthlyProjection[];
 }
 
 interface ForecastPayload {
@@ -55,8 +55,11 @@ interface ForecastPayload {
   generatedAt: string;
   metrics: {
     mae: number;
-    r2Score: number;
+    rmse?: number;
+    r2Score: number | null;
   };
+  dataset?: Record<string, unknown> | null;
+  accuracy?: Record<string, unknown> | null;
   forecasts: ForecastItem[];
   refreshedVia?: string;
 }
@@ -64,7 +67,7 @@ interface ForecastPayload {
 export function InventoryForecastCard() {
   const [data, setData] = useState<ForecastPayload | null>(null);
   const [loading, setLoading] = useState(true);
-  const [viewMode, setViewMode] = useState<"daily" | "monthly">("daily");
+  const [viewMode, setViewMode] = useState<"monthly" | "yearly">("monthly");
 
   const fetchForecast = async (isUserTriggered = false) => {
     setLoading(true);
@@ -131,25 +134,13 @@ export function InventoryForecastCard() {
               </Badge>
             </div>
             <CardDescription className="text-xs text-muted-foreground">
-              Estimates daily medicine and vaccine usage based on past clinic visits and tells you when to reorder before running out.
+              Projects monthly and yearly medicine and vaccine needs from past clinic visits and tells you when to reorder before running out.
             </CardDescription>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            {/* View Mode Toggle: Daily vs Monthly */}
+            {/* View Mode Toggle: Monthly vs Yearly */}
             <div className="flex items-center bg-muted/40 p-0.5 rounded-lg border border-border/60 text-xs">
-              <button
-                type="button"
-                onClick={() => setViewMode("daily")}
-                className={cn(
-                  "px-2.5 py-1 rounded-md transition-all cursor-pointer text-xs",
-                  viewMode === "daily"
-                    ? "bg-background text-foreground font-medium shadow-xs"
-                    : "text-muted-foreground hover:text-foreground"
-                )}
-              >
-                Daily Usage
-              </button>
               <button
                 type="button"
                 onClick={() => setViewMode("monthly")}
@@ -162,6 +153,19 @@ export function InventoryForecastCard() {
               >
                 <Calendar className="size-3 text-indigo-500" />
                 Monthly Needs
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode("yearly")}
+                className={cn(
+                  "px-2.5 py-1 rounded-md transition-all cursor-pointer flex items-center gap-1.5 text-xs",
+                  viewMode === "yearly"
+                    ? "bg-background text-foreground font-medium shadow-xs"
+                    : "text-muted-foreground hover:text-foreground"
+                )}
+              >
+                <LineChart className="size-3 text-indigo-500" />
+                Yearly Outlook
               </button>
             </div>
 
@@ -180,81 +184,9 @@ export function InventoryForecastCard() {
       </CardHeader>
 
       <CardContent className="px-6 pb-5 pt-1 space-y-4">
-        {/* VIEW 1: DAILY USAGE */}
-        {viewMode === "daily" ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-            {data.forecasts.slice(0, 6).map((item) => {
-              const isCritical = item.urgency === "CRITICAL";
-              const isWarning = item.urgency === "WARNING";
-
-              let badgeText = `${item.daysUntilStockout} days supply left`;
-              if (item.daysUntilStockout <= 0) {
-                badgeText = "Out of Stock";
-              } else if (isCritical) {
-                badgeText = `Runs out in ~${item.daysUntilStockout} days`;
-              } else if (isWarning) {
-                badgeText = `~${item.daysUntilStockout} days remaining`;
-              }
-
-              return (
-                <div
-                  key={item.itemId + item.name}
-                  className="flex flex-col justify-between p-3.5 rounded-lg border bg-card/60 backdrop-blur-xs transition-all hover:border-indigo-500/30"
-                >
-                  <div>
-                    <div className="flex items-start justify-between gap-2">
-                      <span className="font-medium text-xs text-foreground line-clamp-1" title={item.name}>
-                        {item.name}
-                      </span>
-                      <Badge
-                        variant="outline"
-                        className={`text-[10px] shrink-0 font-medium px-1.5 py-0.2 ${
-                          isCritical
-                            ? "border-rose-500/30 text-rose-500 bg-rose-500/10"
-                            : isWarning
-                            ? "border-amber-500/30 text-amber-500 bg-amber-500/10"
-                            : "border-emerald-500/30 text-emerald-500 bg-emerald-500/10"
-                        }`}
-                      >
-                        {badgeText}
-                      </Badge>
-                    </div>
-
-                    <div className="mt-2.5 grid grid-cols-2 gap-2 text-[11px] text-muted-foreground">
-                      <div>
-                        <span className="block text-[10px] uppercase tracking-wider text-muted-foreground/80">Current In-Stock</span>
-                        <span className="font-semibold text-foreground text-xs">{item.currentStock} {item.unit}</span>
-                      </div>
-                      <div>
-                        <span className="block text-[10px] uppercase tracking-wider text-muted-foreground/80">Estimated Daily Use</span>
-                        <span className="font-semibold text-indigo-500 text-xs">~{item.predictedDailyDemand} {item.unit} / day</span>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="mt-3 pt-2.5 border-t border-border/50 flex items-center justify-between text-[11px]">
-                    <span className="text-muted-foreground flex items-center gap-1">
-                      <Calendar className="size-3 text-muted-foreground/70" />
-                      Needed this month: <strong className="text-foreground">{item.predicted30DayDemand} {item.unit}</strong>
-                    </span>
-
-                    {item.recommendedReorder > 0 ? (
-                      <span className="text-indigo-500 font-medium text-[11px]">
-                        Order: +{item.recommendedReorder} {item.unit}
-                      </span>
-                    ) : (
-                      <span className="text-emerald-500 font-medium text-[11px] flex items-center gap-1">
-                        <CheckCircle2 className="size-3" />
-                        Sufficient
-                      </span>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        ) : (
-          /* VIEW 2: MONTHLY NEEDS */
+        {/* VIEW 1: MONTHLY NEEDS */}
+        {viewMode === "monthly" ? (
+          /* MONTHLY NEEDS */
           <div className="space-y-3">
             <div className="rounded-lg border bg-card/60 backdrop-blur-xs overflow-hidden">
               <div className="p-3 bg-muted/30 border-b flex items-center justify-between text-xs font-semibold text-muted-foreground">
@@ -278,7 +210,7 @@ export function InventoryForecastCard() {
                         </Badge>
                       </div>
                       <span className="text-[11px] text-muted-foreground">
-                        Normal clinic usage: <strong className="text-foreground">~{item.predictedDailyDemand} {item.unit} / day</strong>
+                        Monthly need: <strong className="text-foreground">~{item.predicted30DayDemand} {item.unit}</strong>
                       </span>
                     </div>
 
@@ -324,6 +256,79 @@ export function InventoryForecastCard() {
                         );
                       })}
                     </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        ) : (
+          /* VIEW 2: YEARLY OUTLOOK */
+          <div className="space-y-3">
+            <div className="rounded-lg border bg-card/60 backdrop-blur-xs overflow-hidden">
+              <div className="p-3 bg-muted/30 border-b flex items-center justify-between text-xs font-semibold text-muted-foreground">
+                <span className="flex items-center gap-1.5">
+                  <LineChart className="size-3.5 text-indigo-500" />
+                  Medicine / Vaccine Name
+                </span>
+                <span>Next 12 Months: Expected Usage & Order Recommendations</span>
+              </div>
+
+              <div className="divide-y divide-border/50">
+                {data.forecasts.slice(0, 6).map((item) => (
+                  <div key={item.itemId + item.name} className="p-3.5 hover:bg-muted/10 transition-colors">
+                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 mb-2.5">
+                      <div className="flex items-center gap-2">
+                        <span className="font-semibold text-xs text-foreground">{item.name}</span>
+                        <Badge variant="outline" className="text-[10px] py-0 px-1.5 text-muted-foreground">
+                          In Storage: {item.currentStock} {item.unit}
+                        </Badge>
+                      </div>
+                      <span className="text-[11px] text-muted-foreground">
+                        Projected use: <strong className="text-foreground">{item.predicted30DayDemand} {item.unit} / month</strong>
+                      </span>
+                    </div>
+
+                    {(item.yearlyProjections || []).length === 0 ? (
+                      <div className="text-[11px] text-muted-foreground">
+                        No yearly projection available. Run Refresh to regenerate.
+                      </div>
+                    ) : (
+                      <div className="overflow-x-auto pb-1">
+                        <div className="grid grid-cols-12 gap-2 min-w-[960px]">
+                          {(item.yearlyProjections || []).map((m, idx) => {
+                            const isSurge = m.multiplier > 1.5;
+                            return (
+                              <div
+                                key={idx}
+                                className={cn(
+                                  "p-2 rounded-md border flex flex-col justify-between",
+                                  isSurge
+                                    ? "border-amber-500/30 bg-amber-500/5 dark:bg-amber-950/20"
+                                    : "border-border/60 bg-muted/20"
+                                )}
+                              >
+                                <div>
+                                  <div className="font-semibold text-[10px] text-foreground truncate" title={m.month}>
+                                    {m.month}
+                                  </div>
+                                  <div className="mt-1.5 text-[10px] text-muted-foreground">
+                                    Use: <strong className="text-foreground">{m.projectedDemand}</strong>
+                                  </div>
+                                  <div className="text-[10px] text-muted-foreground truncate" title={m.seasonFactor}>
+                                    {m.seasonFactor.replace("Surge (2.1x)", "Campaign")}
+                                  </div>
+                                </div>
+                                <div className="mt-1.5 pt-1 border-t border-border/40">
+                                  <span className={m.suggestedProcurement > 0 ? "font-semibold text-indigo-500" : "text-emerald-500"}>
+                                    {m.suggestedProcurement > 0 ? `+${m.suggestedProcurement}` : "Covered"}
+                                  </span>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>

@@ -73,23 +73,29 @@ async function handleFallbackForecast() {
     .from("inventory_items")
     .select("id, name, stock, unit, minimum_stock, expiration_date, category");
 
+  // Reuse the paper-facing dataset/accuracy metadata from the last Python run.
+  // Never invent accuracy figures in the live fallback path.
+  let cached: any = {};
+  try {
+    cached = await getForecastFromFile();
+  } catch {}
+
   if (invError || !inventory || inventory.length === 0) {
     return NextResponse.json({
-      model: "Random Forest Regressor (Cached)",
+      model: cached.model ?? "Seasonal-naive baseline (no inventory records)",
       generatedAt: new Date().toISOString(),
-      metrics: { mae: 1.44, r2Score: 0.356 },
+      metrics: cached.metrics ?? { mae: 0, rmse: 0, r2Score: 0 },
+      dataset: cached.dataset ?? null,
+      accuracy: cached.accuracy ?? null,
       forecasts: [],
     });
   }
 
   // Get previous ML estimates if available to preserve learned burn rates
-  let cachedDailyBurn: Record<string, number> = {};
-  try {
-    const cached = await getForecastFromFile();
-    for (const f of cached.forecasts || []) {
-      cachedDailyBurn[f.name] = f.predictedDailyDemand;
-    }
-  } catch {}
+  const cachedDailyBurn: Record<string, number> = {};
+  for (const f of cached.forecasts || []) {
+    cachedDailyBurn[f.name] = f.predictedDailyDemand;
+  }
 
   const thirtyDaysAgo = new Date();
   thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
@@ -169,9 +175,11 @@ async function handleFallbackForecast() {
   });
 
   return NextResponse.json({
-    model: "Random Forest Regressor",
+    model: cached.model ?? "Seasonal-naive baseline (live database fallback)",
     generatedAt: new Date().toISOString(),
-    metrics: { mae: 1.44, r2Score: 0.356 },
+    metrics: cached.metrics ?? { mae: 0, rmse: 0, r2Score: 0 },
+    dataset: cached.dataset ?? null,
+    accuracy: cached.accuracy ?? null,
     forecasts,
     refreshedVia: "Live Database Sync",
   });

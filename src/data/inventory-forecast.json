@@ -1,62 +1,148 @@
 {
-  "model": "Random Forest Regressor",
-  "generatedAt": "2026-11-11T15:16:01.132683",
+  "model": "Seasonal-naive baseline (cold-start carry-forward (monthly/yearly unavailable))",
+  "generatedAt": "2026-11-28T22:50:29.042001",
   "metrics": {
-    "mae": 1.56,
-    "r2Score": 0.492
+    "mae": 0.343,
+    "rmse": 0.432,
+    "r2Score": null
+  },
+  "dataset": {
+    "source": "Supabase public.vaccination_records (City Veterinary Office vaccination dispensation records); preferred view: public.v_daily_item_consumption",
+    "permission": "CVO-authorized use of municipal vaccination dispensation records for inventory forecasting",
+    "period_start": "2026-10-16",
+    "period_end": "2026-11-26",
+    "raw_record_count": 22,
+    "retained_record_count": 20,
+    "excluded_record_count": 2,
+    "excluded_percentage": 9.1,
+    "retained_percentage": 90.9,
+    "exclusion_criteria": [
+      {
+        "criterion": "Duplicate item-date rows consolidated into one record",
+        "count": 2
+      }
+    ],
+    "barangay_count": 12,
+    "barangays": [
+      "081 Zone3 (Near Cugman Health Center), Cugman, Cagayan de Oro City, Misamis Oriental",
+      "Cagayan de Oro City",
+      "Camaman-an",
+      "Canitoan",
+      "Carmen",
+      "Hakhot, Patag, Cagayan de Oro City, Misamis Oriental",
+      "Phase 2 Palm Spring Subdivision, Cugman Cagayan De Oro City. (Near Villa Flora), Cugman, Cagayan de Oro City, Misamis Oriental",
+      "Zone 10, (Near never was), Carmen, Cagayan de Oro City, Misamis Oriental",
+      "Zone 10, Camaman-an, Cagayan de Oro City, Misamis Oriental",
+      "Zone 10, Carmen, Cagayan de Oro City, Misamis Oriental",
+      "Zone x, Canitoan, Cagayan de Oro City, Misamis Oriental",
+      "sfd, Patag, Cagayan de Oro City, Misamis Oriental"
+    ],
+    "input_variables": [
+      "day_of_week",
+      "month",
+      "day_of_year",
+      "is_weekend",
+      "is_rabies_awareness_month",
+      "lag_1",
+      "lag_2",
+      "lag_7",
+      "lag_14",
+      "lag_30",
+      "lag_365",
+      "rolling_7d_mean",
+      "rolling_14d_mean",
+      "item_2 gallon of water",
+      "item_Amoxicillin Long-Acting 15% Injectable",
+      "item_CVO Municipal Rabies Inactivated (DA-BAI Standard)",
+      "item_Custom Vaccine",
+      "item_Defensor 3 (Zoetis) \u2014 1.0 mL Inactivated",
+      "item_NON",
+      "item_Nobivac 1-Rabies (MSD Animal Health) \u2014 1.0 mL",
+      "item_None prescribed",
+      "item_Preventive Care / Outreach Verification",
+      "item_Rabisin (Boehringer Ingelheim) \u2014 1.0 mL Vial",
+      "item_To be prescribed by attending veterinarian",
+      "item_goods",
+      "item_nani",
+      "item_presc",
+      "item_tubig"
+    ],
+    "target_variable": "units_consumed",
+    "cleaning_paragraph": "From 22 raw consumption records obtained from Supabase public.vaccination_records (City Veterinary Office vaccination dispensation records); preferred view: public.v_daily_item_consumption, 2 records (9.1%) were excluded or consolidated (Duplicate item-date rows consolidated into one record: 2). The remaining 20 records (90.9%) were retained for forecasting, covering 2026-10-16 to 2026-11-26 and representing 12 barangays. Duplicate item-date rows were summed rather than discarded so that consumption volume was preserved.",
+    "synthetic_data_used": false
+  },
+  "accuracy": {
+    "test_period": {
+      "start": "2026-11-17",
+      "end": "2026-11-26",
+      "train_rows": 9,
+      "test_rows": 11
+    },
+    "baseline": {
+      "name": "Seasonal-naive",
+      "period": "cold-start carry-forward (monthly/yearly unavailable)",
+      "mae": 0.343,
+      "rmse": 0.432
+    },
+    "baseline_details": {
+      "monthly": {
+        "mae": null,
+        "rmse": null,
+        "status": "N/A - only 0/11 test rows had a prior monthly observation"
+      },
+      "yearly": {
+        "mae": null,
+        "rmse": null,
+        "status": "N/A - only 0/11 test rows had a prior yearly observation"
+      },
+      "carry_forward": {
+        "mae": 0.343,
+        "rmse": 0.432,
+        "status": "Evaluated (cold-start fallback)"
+      }
+    },
+    "model_comparison": [
+      {
+        "model": "Seasonal-naive baseline",
+        "mae": 0.343,
+        "rmse": 0.432,
+        "improved_vs_baseline": null,
+        "mae_reduction_pct": null,
+        "rmse_reduction_pct": null,
+        "status": "Evaluated",
+        "note": "Period used: cold-start carry-forward (monthly/yearly unavailable)"
+      },
+      {
+        "model": "Exponential smoothing",
+        "mae": 0.362,
+        "rmse": 0.476,
+        "improved_vs_baseline": false,
+        "mae_reduction_pct": -5.5,
+        "rmse_reduction_pct": -10.2,
+        "status": "Evaluated",
+        "note": "Holt trend-only/carry-forward fallback used for 8 cold-start item(s)"
+      },
+      {
+        "model": "Random forest regression",
+        "mae": null,
+        "rmse": null,
+        "improved_vs_baseline": null,
+        "mae_reduction_pct": null,
+        "rmse_reduction_pct": null,
+        "status": "N/A",
+        "note": "Requires at least 10 training rows (have 9)"
+      }
+    ],
+    "discussion": "Exponential smoothing did not reduce both MAE and RMSE versus the seasonal-naive baseline (0.343 MAE, 0.432 RMSE). Random forest regression was not evaluated because of insufficient history. The baseline was therefore retained per Section 3.4.3. The cleaned history contains only 20 item-day records spanning 12 calendar days, which is shorter than one monthly (30-day) seasonal cycle and far shorter than a yearly (365-day) cycle. Reliable monthly seasonal-naive evaluation needs at least 60 daily observations per item (two complete cycles), yearly evaluation needs at least 730 daily observations per item, and random forest needs at least 10 item-day records per item with lag-14 history. Accuracy claims are withheld until Table 4.4 shows a model beating the baseline.",
+    "data_needed": {
+      "monthly_seasonal_naive_days_per_item": 60,
+      "yearly_seasonal_naive_days_per_item": 730,
+      "random_forest_min_item_day_records": 10,
+      "exponential_smoothing_min_item_day_records": 3
+    },
+    "selected_model": "Seasonal-naive baseline (cold-start carry-forward (monthly/yearly unavailable))"
   },
   "forecasts": [
-    {
-      "itemId": "c9a321a0-e0ce-40d0-867a-90a83e092a39",
-      "name": "Nobivac 1-Rabies (MSD Animal Health) \u2014 1.0 mL",
-      "category": "Vaccines",
-      "currentStock": 200,
-      "unit": "doses",
-      "minimumStock": 25,
-      "predictedDailyDemand": 9.1,
-      "predicted30DayDemand": 273,
-      "daysUntilStockout": 22,
-      "recommendedReorder": 210,
-      "expirationDate": "2027-10-28",
-      "daysToExpiration": 350,
-      "isAtRiskOfExpiring": false,
-      "urgency": "WARNING",
-      "monthlyProjections": [
-        {
-          "month": "Dec 2026",
-          "projectedDemand": 273,
-          "seasonFactor": "Baseline Routine Care",
-          "multiplier": 1.0,
-          "projectedEndStock": 0,
-          "suggestedProcurement": 73
-        },
-        {
-          "month": "Jan 2027",
-          "projectedDemand": 273,
-          "seasonFactor": "Baseline Routine Care",
-          "multiplier": 1.0,
-          "projectedEndStock": 0,
-          "suggestedProcurement": 273
-        },
-        {
-          "month": "Feb 2027",
-          "projectedDemand": 273,
-          "seasonFactor": "Baseline Routine Care",
-          "multiplier": 1.0,
-          "projectedEndStock": 0,
-          "suggestedProcurement": 273
-        },
-        {
-          "month": "Mar 2027",
-          "projectedDemand": 573,
-          "seasonFactor": "March Rabies Month Surge (2.1x)",
-          "multiplier": 2.1,
-          "projectedEndStock": 0,
-          "suggestedProcurement": 573
-        }
-      ],
-      "updatedAt": "2026-11-11T15:16:01.118903"
-    },
     {
       "itemId": "604cc37a-af4a-4d3b-8130-0d8743abef22",
       "name": "CVO Municipal Rabies Inactivated (DA-BAI Standard)",
@@ -64,202 +150,147 @@
       "currentStock": 500,
       "unit": "doses",
       "minimumStock": 25,
-      "predictedDailyDemand": 4.4,
-      "predicted30DayDemand": 132,
-      "daysUntilStockout": 114,
+      "predictedDailyDemand": 0.5,
+      "predicted30DayDemand": 15,
+      "daysUntilStockout": 1000,
       "recommendedReorder": 0,
       "expirationDate": "2026-11-05",
-      "daysToExpiration": -7,
+      "daysToExpiration": -24,
       "isAtRiskOfExpiring": true,
       "urgency": "HEALTHY",
       "monthlyProjections": [
         {
           "month": "Dec 2026",
-          "projectedDemand": 132,
+          "projectedDemand": 15,
           "seasonFactor": "Baseline Routine Care",
           "multiplier": 1.0,
-          "projectedEndStock": 368,
+          "projectedEndStock": 485,
           "suggestedProcurement": 0
         },
         {
           "month": "Jan 2027",
-          "projectedDemand": 132,
+          "projectedDemand": 15,
           "seasonFactor": "Baseline Routine Care",
           "multiplier": 1.0,
-          "projectedEndStock": 236,
+          "projectedEndStock": 470,
           "suggestedProcurement": 0
         },
         {
           "month": "Feb 2027",
-          "projectedDemand": 132,
+          "projectedDemand": 15,
           "seasonFactor": "Baseline Routine Care",
           "multiplier": 1.0,
-          "projectedEndStock": 104,
+          "projectedEndStock": 455,
           "suggestedProcurement": 0
         },
         {
           "month": "Mar 2027",
-          "projectedDemand": 277,
+          "projectedDemand": 32,
           "seasonFactor": "March Rabies Month Surge (2.1x)",
           "multiplier": 2.1,
-          "projectedEndStock": 0,
-          "suggestedProcurement": 173
+          "projectedEndStock": 423,
+          "suggestedProcurement": 0
         }
       ],
-      "updatedAt": "2026-11-11T15:16:01.120719"
-    },
-    {
-      "itemId": "9878f4d6-9976-49c8-a409-95f48143ceb5",
-      "name": "Nobivac 1-Rabies (MSD Animal Health) \u2014 1.0 mL",
-      "category": "Vaccines",
-      "currentStock": 24,
-      "unit": "doses",
-      "minimumStock": 25,
-      "predictedDailyDemand": 9.1,
-      "predicted30DayDemand": 273,
-      "daysUntilStockout": 3,
-      "recommendedReorder": 386,
-      "expirationDate": "2028-11-16",
-      "daysToExpiration": 735,
-      "isAtRiskOfExpiring": false,
-      "urgency": "CRITICAL",
-      "monthlyProjections": [
+      "yearlyProjections": [
         {
           "month": "Dec 2026",
-          "projectedDemand": 273,
+          "projectedDemand": 15,
           "seasonFactor": "Baseline Routine Care",
           "multiplier": 1.0,
-          "projectedEndStock": 0,
-          "suggestedProcurement": 249
+          "projectedEndStock": 485,
+          "suggestedProcurement": 0
         },
         {
           "month": "Jan 2027",
-          "projectedDemand": 273,
+          "projectedDemand": 15,
           "seasonFactor": "Baseline Routine Care",
           "multiplier": 1.0,
-          "projectedEndStock": 0,
-          "suggestedProcurement": 273
+          "projectedEndStock": 470,
+          "suggestedProcurement": 0
         },
         {
           "month": "Feb 2027",
-          "projectedDemand": 273,
+          "projectedDemand": 15,
           "seasonFactor": "Baseline Routine Care",
           "multiplier": 1.0,
-          "projectedEndStock": 0,
-          "suggestedProcurement": 273
+          "projectedEndStock": 455,
+          "suggestedProcurement": 0
         },
         {
           "month": "Mar 2027",
-          "projectedDemand": 573,
+          "projectedDemand": 32,
           "seasonFactor": "March Rabies Month Surge (2.1x)",
           "multiplier": 2.1,
-          "projectedEndStock": 0,
-          "suggestedProcurement": 573
+          "projectedEndStock": 423,
+          "suggestedProcurement": 0
+        },
+        {
+          "month": "Apr 2027",
+          "projectedDemand": 15,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 408,
+          "suggestedProcurement": 0
+        },
+        {
+          "month": "May 2027",
+          "projectedDemand": 15,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 393,
+          "suggestedProcurement": 0
+        },
+        {
+          "month": "Jun 2027",
+          "projectedDemand": 15,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 378,
+          "suggestedProcurement": 0
+        },
+        {
+          "month": "Jul 2027",
+          "projectedDemand": 17,
+          "seasonFactor": "Rainy Season Peak",
+          "multiplier": 1.15,
+          "projectedEndStock": 361,
+          "suggestedProcurement": 0
+        },
+        {
+          "month": "Aug 2027",
+          "projectedDemand": 17,
+          "seasonFactor": "Rainy Season Peak",
+          "multiplier": 1.15,
+          "projectedEndStock": 344,
+          "suggestedProcurement": 0
+        },
+        {
+          "month": "Sep 2027",
+          "projectedDemand": 15,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 329,
+          "suggestedProcurement": 0
+        },
+        {
+          "month": "Oct 2027",
+          "projectedDemand": 15,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 314,
+          "suggestedProcurement": 0
+        },
+        {
+          "month": "Nov 2027",
+          "projectedDemand": 15,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 299,
+          "suggestedProcurement": 0
         }
       ],
-      "updatedAt": "2026-11-11T15:16:01.122019"
-    },
-    {
-      "itemId": "89529e72-c4ad-4858-8b76-e3184dbfa91e",
-      "name": "Rabisin (Boehringer Ingelheim) \u2014 1.0 mL Vial",
-      "category": "Vaccines",
-      "currentStock": 99,
-      "unit": "doses",
-      "minimumStock": 25,
-      "predictedDailyDemand": 4.2,
-      "predicted30DayDemand": 126,
-      "daysUntilStockout": 24,
-      "recommendedReorder": 90,
-      "expirationDate": "2027-10-28",
-      "daysToExpiration": 350,
-      "isAtRiskOfExpiring": false,
-      "urgency": "WARNING",
-      "monthlyProjections": [
-        {
-          "month": "Dec 2026",
-          "projectedDemand": 126,
-          "seasonFactor": "Baseline Routine Care",
-          "multiplier": 1.0,
-          "projectedEndStock": 0,
-          "suggestedProcurement": 27
-        },
-        {
-          "month": "Jan 2027",
-          "projectedDemand": 126,
-          "seasonFactor": "Baseline Routine Care",
-          "multiplier": 1.0,
-          "projectedEndStock": 0,
-          "suggestedProcurement": 126
-        },
-        {
-          "month": "Feb 2027",
-          "projectedDemand": 126,
-          "seasonFactor": "Baseline Routine Care",
-          "multiplier": 1.0,
-          "projectedEndStock": 0,
-          "suggestedProcurement": 126
-        },
-        {
-          "month": "Mar 2027",
-          "projectedDemand": 151,
-          "seasonFactor": "City-wide Outreach Campaign",
-          "multiplier": 1.2,
-          "projectedEndStock": 0,
-          "suggestedProcurement": 151
-        }
-      ],
-      "updatedAt": "2026-11-11T15:16:01.123346"
-    },
-    {
-      "itemId": "7cff2730-6e13-4df0-a2a6-26b784826ab2",
-      "name": "Custom Vaccine",
-      "category": "Vaccines",
-      "currentStock": 100,
-      "unit": "doses",
-      "minimumStock": 25,
-      "predictedDailyDemand": 4.0,
-      "predicted30DayDemand": 120,
-      "daysUntilStockout": 25,
-      "recommendedReorder": 80,
-      "expirationDate": "2027-10-28",
-      "daysToExpiration": 350,
-      "isAtRiskOfExpiring": false,
-      "urgency": "WARNING",
-      "monthlyProjections": [
-        {
-          "month": "Dec 2026",
-          "projectedDemand": 120,
-          "seasonFactor": "Baseline Routine Care",
-          "multiplier": 1.0,
-          "projectedEndStock": 0,
-          "suggestedProcurement": 20
-        },
-        {
-          "month": "Jan 2027",
-          "projectedDemand": 120,
-          "seasonFactor": "Baseline Routine Care",
-          "multiplier": 1.0,
-          "projectedEndStock": 0,
-          "suggestedProcurement": 120
-        },
-        {
-          "month": "Feb 2027",
-          "projectedDemand": 120,
-          "seasonFactor": "Baseline Routine Care",
-          "multiplier": 1.0,
-          "projectedEndStock": 0,
-          "suggestedProcurement": 120
-        },
-        {
-          "month": "Mar 2027",
-          "projectedDemand": 144,
-          "seasonFactor": "City-wide Outreach Campaign",
-          "multiplier": 1.2,
-          "projectedEndStock": 0,
-          "suggestedProcurement": 144
-        }
-      ],
-      "updatedAt": "2026-11-11T15:16:01.124770"
+      "updatedAt": "2026-11-28T22:50:29.038381"
     },
     {
       "itemId": "2a09e527-aec9-44a1-a67c-2c6cd772992a",
@@ -268,49 +299,147 @@
       "currentStock": 98,
       "unit": "doses",
       "minimumStock": 25,
-      "predictedDailyDemand": 4.4,
-      "predicted30DayDemand": 132,
-      "daysUntilStockout": 22,
-      "recommendedReorder": 100,
+      "predictedDailyDemand": 1.0,
+      "predicted30DayDemand": 30,
+      "daysUntilStockout": 98,
+      "recommendedReorder": 0,
       "expirationDate": "2027-10-28",
-      "daysToExpiration": 350,
+      "daysToExpiration": 333,
       "isAtRiskOfExpiring": false,
-      "urgency": "WARNING",
+      "urgency": "HEALTHY",
       "monthlyProjections": [
         {
           "month": "Dec 2026",
-          "projectedDemand": 132,
+          "projectedDemand": 30,
           "seasonFactor": "Baseline Routine Care",
           "multiplier": 1.0,
+          "projectedEndStock": 68,
+          "suggestedProcurement": 0
+        },
+        {
+          "month": "Jan 2027",
+          "projectedDemand": 30,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 38,
+          "suggestedProcurement": 0
+        },
+        {
+          "month": "Feb 2027",
+          "projectedDemand": 30,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 8,
+          "suggestedProcurement": 0
+        },
+        {
+          "month": "Mar 2027",
+          "projectedDemand": 36,
+          "seasonFactor": "City-wide Outreach Campaign",
+          "multiplier": 1.2,
+          "projectedEndStock": 0,
+          "suggestedProcurement": 28
+        }
+      ],
+      "yearlyProjections": [
+        {
+          "month": "Dec 2026",
+          "projectedDemand": 30,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 68,
+          "suggestedProcurement": 0
+        },
+        {
+          "month": "Jan 2027",
+          "projectedDemand": 30,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 38,
+          "suggestedProcurement": 0
+        },
+        {
+          "month": "Feb 2027",
+          "projectedDemand": 30,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 8,
+          "suggestedProcurement": 0
+        },
+        {
+          "month": "Mar 2027",
+          "projectedDemand": 36,
+          "seasonFactor": "City-wide Outreach Campaign",
+          "multiplier": 1.2,
+          "projectedEndStock": 0,
+          "suggestedProcurement": 28
+        },
+        {
+          "month": "Apr 2027",
+          "projectedDemand": 30,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 0,
+          "suggestedProcurement": 30
+        },
+        {
+          "month": "May 2027",
+          "projectedDemand": 30,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 0,
+          "suggestedProcurement": 30
+        },
+        {
+          "month": "Jun 2027",
+          "projectedDemand": 30,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 0,
+          "suggestedProcurement": 30
+        },
+        {
+          "month": "Jul 2027",
+          "projectedDemand": 34,
+          "seasonFactor": "Rainy Season Peak",
+          "multiplier": 1.15,
           "projectedEndStock": 0,
           "suggestedProcurement": 34
         },
         {
-          "month": "Jan 2027",
-          "projectedDemand": 132,
+          "month": "Aug 2027",
+          "projectedDemand": 34,
+          "seasonFactor": "Rainy Season Peak",
+          "multiplier": 1.15,
+          "projectedEndStock": 0,
+          "suggestedProcurement": 34
+        },
+        {
+          "month": "Sep 2027",
+          "projectedDemand": 30,
           "seasonFactor": "Baseline Routine Care",
           "multiplier": 1.0,
           "projectedEndStock": 0,
-          "suggestedProcurement": 132
+          "suggestedProcurement": 30
         },
         {
-          "month": "Feb 2027",
-          "projectedDemand": 132,
+          "month": "Oct 2027",
+          "projectedDemand": 30,
           "seasonFactor": "Baseline Routine Care",
           "multiplier": 1.0,
           "projectedEndStock": 0,
-          "suggestedProcurement": 132
+          "suggestedProcurement": 30
         },
         {
-          "month": "Mar 2027",
-          "projectedDemand": 158,
-          "seasonFactor": "City-wide Outreach Campaign",
-          "multiplier": 1.2,
+          "month": "Nov 2027",
+          "projectedDemand": 30,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
           "projectedEndStock": 0,
-          "suggestedProcurement": 158
+          "suggestedProcurement": 30
         }
       ],
-      "updatedAt": "2026-11-11T15:16:01.126198"
+      "updatedAt": "2026-11-28T22:50:29.039264"
     },
     {
       "itemId": "a649842d-341b-49ce-b380-d75ca453f6ad",
@@ -319,49 +448,743 @@
       "currentStock": 60,
       "unit": "vials",
       "minimumStock": 25,
-      "predictedDailyDemand": 4.3,
-      "predicted30DayDemand": 129,
-      "daysUntilStockout": 14,
-      "recommendedReorder": 134,
+      "predictedDailyDemand": 0.5,
+      "predicted30DayDemand": 15,
+      "daysUntilStockout": 120,
+      "recommendedReorder": 0,
       "expirationDate": "2026-11-24",
-      "daysToExpiration": 12,
+      "daysToExpiration": -5,
       "isAtRiskOfExpiring": true,
+      "urgency": "HEALTHY",
+      "monthlyProjections": [
+        {
+          "month": "Dec 2026",
+          "projectedDemand": 15,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 45,
+          "suggestedProcurement": 0
+        },
+        {
+          "month": "Jan 2027",
+          "projectedDemand": 15,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 30,
+          "suggestedProcurement": 0
+        },
+        {
+          "month": "Feb 2027",
+          "projectedDemand": 15,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 15,
+          "suggestedProcurement": 0
+        },
+        {
+          "month": "Mar 2027",
+          "projectedDemand": 18,
+          "seasonFactor": "City-wide Outreach Campaign",
+          "multiplier": 1.2,
+          "projectedEndStock": 0,
+          "suggestedProcurement": 3
+        }
+      ],
+      "yearlyProjections": [
+        {
+          "month": "Dec 2026",
+          "projectedDemand": 15,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 45,
+          "suggestedProcurement": 0
+        },
+        {
+          "month": "Jan 2027",
+          "projectedDemand": 15,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 30,
+          "suggestedProcurement": 0
+        },
+        {
+          "month": "Feb 2027",
+          "projectedDemand": 15,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 15,
+          "suggestedProcurement": 0
+        },
+        {
+          "month": "Mar 2027",
+          "projectedDemand": 18,
+          "seasonFactor": "City-wide Outreach Campaign",
+          "multiplier": 1.2,
+          "projectedEndStock": 0,
+          "suggestedProcurement": 3
+        },
+        {
+          "month": "Apr 2027",
+          "projectedDemand": 15,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 0,
+          "suggestedProcurement": 15
+        },
+        {
+          "month": "May 2027",
+          "projectedDemand": 15,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 0,
+          "suggestedProcurement": 15
+        },
+        {
+          "month": "Jun 2027",
+          "projectedDemand": 15,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 0,
+          "suggestedProcurement": 15
+        },
+        {
+          "month": "Jul 2027",
+          "projectedDemand": 17,
+          "seasonFactor": "Rainy Season Peak",
+          "multiplier": 1.15,
+          "projectedEndStock": 0,
+          "suggestedProcurement": 17
+        },
+        {
+          "month": "Aug 2027",
+          "projectedDemand": 17,
+          "seasonFactor": "Rainy Season Peak",
+          "multiplier": 1.15,
+          "projectedEndStock": 0,
+          "suggestedProcurement": 17
+        },
+        {
+          "month": "Sep 2027",
+          "projectedDemand": 15,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 0,
+          "suggestedProcurement": 15
+        },
+        {
+          "month": "Oct 2027",
+          "projectedDemand": 15,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 0,
+          "suggestedProcurement": 15
+        },
+        {
+          "month": "Nov 2027",
+          "projectedDemand": 15,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 0,
+          "suggestedProcurement": 15
+        }
+      ],
+      "updatedAt": "2026-11-28T22:50:29.039795"
+    },
+    {
+      "itemId": "89529e72-c4ad-4858-8b76-e3184dbfa91e",
+      "name": "Rabisin (Boehringer Ingelheim) \u2014 1.0 mL Vial",
+      "category": "Vaccines",
+      "currentStock": 98,
+      "unit": "doses",
+      "minimumStock": 25,
+      "predictedDailyDemand": 1.0,
+      "predicted30DayDemand": 30,
+      "daysUntilStockout": 98,
+      "recommendedReorder": 0,
+      "expirationDate": "2027-10-28",
+      "daysToExpiration": 333,
+      "isAtRiskOfExpiring": false,
+      "urgency": "HEALTHY",
+      "monthlyProjections": [
+        {
+          "month": "Dec 2026",
+          "projectedDemand": 30,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 68,
+          "suggestedProcurement": 0
+        },
+        {
+          "month": "Jan 2027",
+          "projectedDemand": 30,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 38,
+          "suggestedProcurement": 0
+        },
+        {
+          "month": "Feb 2027",
+          "projectedDemand": 30,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 8,
+          "suggestedProcurement": 0
+        },
+        {
+          "month": "Mar 2027",
+          "projectedDemand": 36,
+          "seasonFactor": "City-wide Outreach Campaign",
+          "multiplier": 1.2,
+          "projectedEndStock": 0,
+          "suggestedProcurement": 28
+        }
+      ],
+      "yearlyProjections": [
+        {
+          "month": "Dec 2026",
+          "projectedDemand": 30,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 68,
+          "suggestedProcurement": 0
+        },
+        {
+          "month": "Jan 2027",
+          "projectedDemand": 30,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 38,
+          "suggestedProcurement": 0
+        },
+        {
+          "month": "Feb 2027",
+          "projectedDemand": 30,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 8,
+          "suggestedProcurement": 0
+        },
+        {
+          "month": "Mar 2027",
+          "projectedDemand": 36,
+          "seasonFactor": "City-wide Outreach Campaign",
+          "multiplier": 1.2,
+          "projectedEndStock": 0,
+          "suggestedProcurement": 28
+        },
+        {
+          "month": "Apr 2027",
+          "projectedDemand": 30,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 0,
+          "suggestedProcurement": 30
+        },
+        {
+          "month": "May 2027",
+          "projectedDemand": 30,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 0,
+          "suggestedProcurement": 30
+        },
+        {
+          "month": "Jun 2027",
+          "projectedDemand": 30,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 0,
+          "suggestedProcurement": 30
+        },
+        {
+          "month": "Jul 2027",
+          "projectedDemand": 34,
+          "seasonFactor": "Rainy Season Peak",
+          "multiplier": 1.15,
+          "projectedEndStock": 0,
+          "suggestedProcurement": 34
+        },
+        {
+          "month": "Aug 2027",
+          "projectedDemand": 34,
+          "seasonFactor": "Rainy Season Peak",
+          "multiplier": 1.15,
+          "projectedEndStock": 0,
+          "suggestedProcurement": 34
+        },
+        {
+          "month": "Sep 2027",
+          "projectedDemand": 30,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 0,
+          "suggestedProcurement": 30
+        },
+        {
+          "month": "Oct 2027",
+          "projectedDemand": 30,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 0,
+          "suggestedProcurement": 30
+        },
+        {
+          "month": "Nov 2027",
+          "projectedDemand": 30,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 0,
+          "suggestedProcurement": 30
+        }
+      ],
+      "updatedAt": "2026-11-28T22:50:29.040520"
+    },
+    {
+      "itemId": "7cff2730-6e13-4df0-a2a6-26b784826ab2",
+      "name": "Custom Vaccine",
+      "category": "Vaccines",
+      "currentStock": 99,
+      "unit": "doses",
+      "minimumStock": 25,
+      "predictedDailyDemand": 1.0,
+      "predicted30DayDemand": 30,
+      "daysUntilStockout": 99,
+      "recommendedReorder": 0,
+      "expirationDate": "2027-10-28",
+      "daysToExpiration": 333,
+      "isAtRiskOfExpiring": false,
+      "urgency": "HEALTHY",
+      "monthlyProjections": [
+        {
+          "month": "Dec 2026",
+          "projectedDemand": 30,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 69,
+          "suggestedProcurement": 0
+        },
+        {
+          "month": "Jan 2027",
+          "projectedDemand": 30,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 39,
+          "suggestedProcurement": 0
+        },
+        {
+          "month": "Feb 2027",
+          "projectedDemand": 30,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 9,
+          "suggestedProcurement": 0
+        },
+        {
+          "month": "Mar 2027",
+          "projectedDemand": 36,
+          "seasonFactor": "City-wide Outreach Campaign",
+          "multiplier": 1.2,
+          "projectedEndStock": 0,
+          "suggestedProcurement": 27
+        }
+      ],
+      "yearlyProjections": [
+        {
+          "month": "Dec 2026",
+          "projectedDemand": 30,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 69,
+          "suggestedProcurement": 0
+        },
+        {
+          "month": "Jan 2027",
+          "projectedDemand": 30,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 39,
+          "suggestedProcurement": 0
+        },
+        {
+          "month": "Feb 2027",
+          "projectedDemand": 30,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 9,
+          "suggestedProcurement": 0
+        },
+        {
+          "month": "Mar 2027",
+          "projectedDemand": 36,
+          "seasonFactor": "City-wide Outreach Campaign",
+          "multiplier": 1.2,
+          "projectedEndStock": 0,
+          "suggestedProcurement": 27
+        },
+        {
+          "month": "Apr 2027",
+          "projectedDemand": 30,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 0,
+          "suggestedProcurement": 30
+        },
+        {
+          "month": "May 2027",
+          "projectedDemand": 30,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 0,
+          "suggestedProcurement": 30
+        },
+        {
+          "month": "Jun 2027",
+          "projectedDemand": 30,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 0,
+          "suggestedProcurement": 30
+        },
+        {
+          "month": "Jul 2027",
+          "projectedDemand": 34,
+          "seasonFactor": "Rainy Season Peak",
+          "multiplier": 1.15,
+          "projectedEndStock": 0,
+          "suggestedProcurement": 34
+        },
+        {
+          "month": "Aug 2027",
+          "projectedDemand": 34,
+          "seasonFactor": "Rainy Season Peak",
+          "multiplier": 1.15,
+          "projectedEndStock": 0,
+          "suggestedProcurement": 34
+        },
+        {
+          "month": "Sep 2027",
+          "projectedDemand": 30,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 0,
+          "suggestedProcurement": 30
+        },
+        {
+          "month": "Oct 2027",
+          "projectedDemand": 30,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 0,
+          "suggestedProcurement": 30
+        },
+        {
+          "month": "Nov 2027",
+          "projectedDemand": 30,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 0,
+          "suggestedProcurement": 30
+        }
+      ],
+      "updatedAt": "2026-11-28T22:50:29.041019"
+    },
+    {
+      "itemId": "9878f4d6-9976-49c8-a409-95f48143ceb5",
+      "name": "Nobivac 1-Rabies (MSD Animal Health) \u2014 1.0 mL",
+      "category": "Vaccines",
+      "currentStock": 23,
+      "unit": "doses",
+      "minimumStock": 25,
+      "predictedDailyDemand": 1.0,
+      "predicted30DayDemand": 30,
+      "daysUntilStockout": 23,
+      "recommendedReorder": 22,
+      "expirationDate": "2028-11-16",
+      "daysToExpiration": 718,
+      "isAtRiskOfExpiring": false,
       "urgency": "CRITICAL",
       "monthlyProjections": [
         {
           "month": "Dec 2026",
-          "projectedDemand": 129,
+          "projectedDemand": 30,
           "seasonFactor": "Baseline Routine Care",
           "multiplier": 1.0,
           "projectedEndStock": 0,
-          "suggestedProcurement": 69
+          "suggestedProcurement": 7
         },
         {
           "month": "Jan 2027",
-          "projectedDemand": 129,
+          "projectedDemand": 30,
           "seasonFactor": "Baseline Routine Care",
           "multiplier": 1.0,
           "projectedEndStock": 0,
-          "suggestedProcurement": 129
+          "suggestedProcurement": 30
         },
         {
           "month": "Feb 2027",
-          "projectedDemand": 129,
+          "projectedDemand": 30,
           "seasonFactor": "Baseline Routine Care",
           "multiplier": 1.0,
           "projectedEndStock": 0,
-          "suggestedProcurement": 129
+          "suggestedProcurement": 30
         },
         {
           "month": "Mar 2027",
-          "projectedDemand": 155,
-          "seasonFactor": "City-wide Outreach Campaign",
-          "multiplier": 1.2,
+          "projectedDemand": 63,
+          "seasonFactor": "March Rabies Month Surge (2.1x)",
+          "multiplier": 2.1,
           "projectedEndStock": 0,
-          "suggestedProcurement": 155
+          "suggestedProcurement": 63
         }
       ],
-      "updatedAt": "2026-11-11T15:16:01.128438"
+      "yearlyProjections": [
+        {
+          "month": "Dec 2026",
+          "projectedDemand": 30,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 0,
+          "suggestedProcurement": 7
+        },
+        {
+          "month": "Jan 2027",
+          "projectedDemand": 30,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 0,
+          "suggestedProcurement": 30
+        },
+        {
+          "month": "Feb 2027",
+          "projectedDemand": 30,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 0,
+          "suggestedProcurement": 30
+        },
+        {
+          "month": "Mar 2027",
+          "projectedDemand": 63,
+          "seasonFactor": "March Rabies Month Surge (2.1x)",
+          "multiplier": 2.1,
+          "projectedEndStock": 0,
+          "suggestedProcurement": 63
+        },
+        {
+          "month": "Apr 2027",
+          "projectedDemand": 30,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 0,
+          "suggestedProcurement": 30
+        },
+        {
+          "month": "May 2027",
+          "projectedDemand": 30,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 0,
+          "suggestedProcurement": 30
+        },
+        {
+          "month": "Jun 2027",
+          "projectedDemand": 30,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 0,
+          "suggestedProcurement": 30
+        },
+        {
+          "month": "Jul 2027",
+          "projectedDemand": 34,
+          "seasonFactor": "Rainy Season Peak",
+          "multiplier": 1.15,
+          "projectedEndStock": 0,
+          "suggestedProcurement": 34
+        },
+        {
+          "month": "Aug 2027",
+          "projectedDemand": 34,
+          "seasonFactor": "Rainy Season Peak",
+          "multiplier": 1.15,
+          "projectedEndStock": 0,
+          "suggestedProcurement": 34
+        },
+        {
+          "month": "Sep 2027",
+          "projectedDemand": 30,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 0,
+          "suggestedProcurement": 30
+        },
+        {
+          "month": "Oct 2027",
+          "projectedDemand": 30,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 0,
+          "suggestedProcurement": 30
+        },
+        {
+          "month": "Nov 2027",
+          "projectedDemand": 30,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 0,
+          "suggestedProcurement": 30
+        }
+      ],
+      "updatedAt": "2026-11-28T22:50:29.041496"
+    },
+    {
+      "itemId": "c9a321a0-e0ce-40d0-867a-90a83e092a39",
+      "name": "Nobivac 1-Rabies (MSD Animal Health) \u2014 1.0 mL",
+      "category": "Vaccines",
+      "currentStock": 198,
+      "unit": "doses",
+      "minimumStock": 25,
+      "predictedDailyDemand": 1.0,
+      "predicted30DayDemand": 30,
+      "daysUntilStockout": 198,
+      "recommendedReorder": 0,
+      "expirationDate": "2027-10-28",
+      "daysToExpiration": 333,
+      "isAtRiskOfExpiring": false,
+      "urgency": "HEALTHY",
+      "monthlyProjections": [
+        {
+          "month": "Dec 2026",
+          "projectedDemand": 30,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 168,
+          "suggestedProcurement": 0
+        },
+        {
+          "month": "Jan 2027",
+          "projectedDemand": 30,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 138,
+          "suggestedProcurement": 0
+        },
+        {
+          "month": "Feb 2027",
+          "projectedDemand": 30,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 108,
+          "suggestedProcurement": 0
+        },
+        {
+          "month": "Mar 2027",
+          "projectedDemand": 63,
+          "seasonFactor": "March Rabies Month Surge (2.1x)",
+          "multiplier": 2.1,
+          "projectedEndStock": 45,
+          "suggestedProcurement": 0
+        }
+      ],
+      "yearlyProjections": [
+        {
+          "month": "Dec 2026",
+          "projectedDemand": 30,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 168,
+          "suggestedProcurement": 0
+        },
+        {
+          "month": "Jan 2027",
+          "projectedDemand": 30,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 138,
+          "suggestedProcurement": 0
+        },
+        {
+          "month": "Feb 2027",
+          "projectedDemand": 30,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 108,
+          "suggestedProcurement": 0
+        },
+        {
+          "month": "Mar 2027",
+          "projectedDemand": 63,
+          "seasonFactor": "March Rabies Month Surge (2.1x)",
+          "multiplier": 2.1,
+          "projectedEndStock": 45,
+          "suggestedProcurement": 0
+        },
+        {
+          "month": "Apr 2027",
+          "projectedDemand": 30,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 15,
+          "suggestedProcurement": 0
+        },
+        {
+          "month": "May 2027",
+          "projectedDemand": 30,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 0,
+          "suggestedProcurement": 15
+        },
+        {
+          "month": "Jun 2027",
+          "projectedDemand": 30,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 0,
+          "suggestedProcurement": 30
+        },
+        {
+          "month": "Jul 2027",
+          "projectedDemand": 34,
+          "seasonFactor": "Rainy Season Peak",
+          "multiplier": 1.15,
+          "projectedEndStock": 0,
+          "suggestedProcurement": 34
+        },
+        {
+          "month": "Aug 2027",
+          "projectedDemand": 34,
+          "seasonFactor": "Rainy Season Peak",
+          "multiplier": 1.15,
+          "projectedEndStock": 0,
+          "suggestedProcurement": 34
+        },
+        {
+          "month": "Sep 2027",
+          "projectedDemand": 30,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 0,
+          "suggestedProcurement": 30
+        },
+        {
+          "month": "Oct 2027",
+          "projectedDemand": 30,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 0,
+          "suggestedProcurement": 30
+        },
+        {
+          "month": "Nov 2027",
+          "projectedDemand": 30,
+          "seasonFactor": "Baseline Routine Care",
+          "multiplier": 1.0,
+          "projectedEndStock": 0,
+          "suggestedProcurement": 30
+        }
+      ],
+      "updatedAt": "2026-11-28T22:50:29.041998"
     }
   ]
 }
