@@ -7,6 +7,7 @@ import { CookieConsent } from "@/components/cookie-consent";
 import { AccountTerminationWatcher } from "@/components/auth/account-termination-watcher";
 import { QueryProvider } from "@/components/providers/query-provider";
 import { PwaProvider } from "@/components/pwa/pwa-provider";
+import { BannerPriorityProvider } from "@/components/banner-priority";
 import "./globals.css";
 
 const inter = Inter({
@@ -124,13 +125,15 @@ export default function RootLayout({
                 `,
               }}
             />
-            <QueryProvider>
-              <PwaProvider>
-                {children}
-              </PwaProvider>
-            </QueryProvider>
-            <CookieConsent />
-            <Toaster position="bottom-right" expand={true} />
+            <BannerPriorityProvider>
+              <QueryProvider>
+                <PwaProvider>
+                  {children}
+                </PwaProvider>
+              </QueryProvider>
+              <CookieConsent />
+              <Toaster position="bottom-right" expand={true} />
+            </BannerPriorityProvider>
           </ThemeProvider>
         </body>
       </html>

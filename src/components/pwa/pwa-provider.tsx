@@ -11,6 +11,7 @@ import {
 import { toast } from "sonner";
 import { Download, X, Smartphone, Wifi, WifiOff, Share } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { useBannerPriority } from "@/components/banner-priority";
 
 interface BeforeInstallPromptEvent extends Event {
   readonly platforms: string[];
@@ -51,6 +52,7 @@ export function PwaProvider({ children }: { children: ReactNode }) {
   const [isIOS, setIsIOS] = useState(false);
   const [bannerDismissed, setBannerDismissed] = useState(false);
   const [showIOSGuide, setShowIOSGuide] = useState(false);
+  const { isCookiePromptBlocking } = useBannerPriority();
 
   // 1. Service Worker Registration & Online/Offline Listeners
   useEffect(() => {
@@ -180,7 +182,9 @@ export function PwaProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const isInstallable = Boolean(deferredPrompt || (isIOS && !isInstalled));
-  const showBanner = isInstallable && !isInstalled && !bannerDismissed;
+  // The cookie prompt owns the bottom banner area until it is dismissed.
+  const showBanner =
+    isInstallable && !isInstalled && !bannerDismissed && !isCookiePromptBlocking;
 
   return (
     <PwaContext.Provider

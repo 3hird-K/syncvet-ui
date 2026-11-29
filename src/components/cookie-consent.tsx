@@ -5,28 +5,45 @@ import { usePathname } from "next/navigation";
 import { AnimatePresence, motion } from "framer-motion";
 import { X, ShieldCheck, Check, Settings2 } from "lucide-react";
 import { toast } from "sonner";
+import { useBannerPriority } from "@/components/banner-priority";
 
 export function CookieConsent() {
   const pathname = usePathname();
   const isLandingPage = pathname === "/";
+  const { setCookiePromptBlocking } = useBannerPriority();
 
   const [isOpen, setIsOpen] = useState(false);
   const [showCustomize, setShowCustomize] = useState(false);
   const [analyticsEnabled, setAnalyticsEnabled] = useState(true);
 
   useEffect(() => {
-    if (!isLandingPage) return;
+    // The cookie prompt only lives on the landing page. When navigating away,
+    // release the block so the install banner can be shown normally.
+    if (!isLandingPage) {
+      setCookiePromptBlocking(false);
+      return;
+    }
 
     // Check if consent has already been given
     const consent = localStorage.getItem("syncvet_cookie_consent");
     if (!consent) {
+      // Reserve the bottom banner spot now so the install banner doesn't show
+      // during the delay before the cookie prompt slides in.
+      setCookiePromptBlocking(true);
+
       // Delay showing by 1.2s for pleasant entrance after initial page load
       const timer = setTimeout(() => {
         setIsOpen(true);
       }, 1200);
-      return () => clearTimeout(timer);
+
+      return () => {
+        clearTimeout(timer);
+        setCookiePromptBlocking(false);
+      };
     }
-  }, [isLandingPage]);
+
+    setCookiePromptBlocking(false);
+  }, [isLandingPage, setCookiePromptBlocking]);
 
   useEffect(() => {
     if (!isLandingPage) return;
@@ -39,22 +56,31 @@ export function CookieConsent() {
       } else {
         setAnalyticsEnabled(true);
       }
+      // Reopening from the footer also takes priority over the install banner.
+      setCookiePromptBlocking(true);
       setIsOpen(true);
       setShowCustomize(true);
     };
 
     window.addEventListener("open-cookie-preferences", handleOpenPreferences);
     return () => window.removeEventListener("open-cookie-preferences", handleOpenPreferences);
-  }, [isLandingPage]);
+  }, [isLandingPage, setCookiePromptBlocking]);
 
   if (!isLandingPage) {
     return null;
   }
 
+  // Any way of closing the cookie prompt (X, accept, decline, save) frees up
+  // the banner spot for the PWA install prompt.
+  const closeCookiePrompt = () => {
+    setIsOpen(false);
+    setCookiePromptBlocking(false);
+  };
+
   const handleAcceptAll = () => {
     localStorage.setItem("syncvet_cookie_consent", "accepted");
     localStorage.setItem("syncvet_analytics_cookies", "true");
-    setIsOpen(false);
+    closeCookiePrompt();
     toast.success("Cookie Preferences Saved", {
       description: "All cookies enabled for an optimal browsing and portal experience.",
     });
@@ -63,7 +89,7 @@ export function CookieConsent() {
   const handleDecline = () => {
     localStorage.setItem("syncvet_cookie_consent", "declined");
     localStorage.setItem("syncvet_analytics_cookies", "false");
-    setIsOpen(false);
+    closeCookiePrompt();
     toast.info("Essential Cookies Only", {
       description: "Non-essential and analytics cookies have been declined.",
     });
@@ -72,7 +98,7 @@ export function CookieConsent() {
   const handleSaveCustom = () => {
     localStorage.setItem("syncvet_cookie_consent", "custom");
     localStorage.setItem("syncvet_analytics_cookies", analyticsEnabled ? "true" : "false");
-    setIsOpen(false);
+    closeCookiePrompt();
     toast.success("Preferences Updated", {
       description: `Analytics cookies: ${analyticsEnabled ? "Enabled" : "Disabled"}. Essential cookies: Active.`,
     });
@@ -119,7 +145,7 @@ export function CookieConsent() {
             </div>
 
             <button
-              onClick={() => setIsOpen(false)}
+              onClick={closeCookiePrompt}
               aria-label="Dismiss cookie notice"
               className="size-6 rounded-md flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted/50 transition-colors"
             >
