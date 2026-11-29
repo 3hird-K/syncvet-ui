@@ -89,19 +89,33 @@ export default function DashboardHomePage() {
   }, [queueState]);
 
   // Check user role from Supabase and Clerk metadata
-  const { data: dbUser, isLoading: isDbLoading } = useQuery({
+  const {
+    data: dbUser,
+    isLoading: isDbLoading,
+    refetch: refetchRole,
+  } = useQuery({
     queryKey: ["current-user-role", user?.id],
     queryFn: async () => {
       if (!user?.id) return null;
       const supabase = getPublicSupabaseClient();
-      const { data } = await supabase
-        .from("users")
-        .select("role, full_name")
-        .eq("id", user.id)
-        .maybeSingle();
-      return data as { role?: string | null; full_name?: string | null } | null;
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 5000);
+      try {
+        const { data, error } = await supabase
+          .from("users")
+          .select("role, full_name")
+          .eq("id", user.id)
+          .abortSignal(controller.signal)
+          .maybeSingle();
+        if (error) throw error;
+        return data as { role?: string | null; full_name?: string | null } | null;
+      } finally {
+        clearTimeout(timeout);
+      }
     },
     enabled: isLoaded && !!user?.id,
+    retry: 1,
+    retryDelay: 1000,
   });
 
   const metadata = user?.unsafeMetadata as { roleTitle?: string; accountType?: string } | undefined;
@@ -126,6 +140,48 @@ export default function DashboardHomePage() {
       router.replace("/pet-owner");
     }
   }, [isLoaded, isDbLoading, isPetOwner, router]);
+
+  // Fallback so a hanging profile query can't leave the dashboard skeleton up forever.
+  const isBlocking = !isLoaded || isDbLoading || isPetOwner;
+  const [showResolutionError, setShowResolutionError] = useState(false);
+  useEffect(() => {
+    if (!isBlocking) {
+      setShowResolutionError(false);
+      return;
+    }
+    const timer = setTimeout(() => setShowResolutionError(true), 6000);
+    return () => clearTimeout(timer);
+  }, [isBlocking]);
+
+  if (isBlocking && showResolutionError) {
+    return (
+      <div className="flex min-h-[60vh] flex-col items-center justify-center gap-3 p-6 text-center">
+        <p className="text-sm font-semibold">Taking longer than expected to load the dashboard.</p>
+        <p className="text-xs text-muted-foreground max-w-md">
+          The account service may be temporarily unavailable. Please retry or reload.
+        </p>
+        <div className="flex gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setShowResolutionError(false);
+              refetchRole();
+            }}
+            className="rounded-lg border border-border px-3 py-1.5 text-xs font-semibold hover:bg-muted"
+          >
+            Retry
+          </button>
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            className="rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground hover:bg-primary/90"
+          >
+            Reload page
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   if (!isLoaded || isDbLoading) {
     return <DashboardSkeleton variant="admin" />;

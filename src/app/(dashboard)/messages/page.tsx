@@ -372,6 +372,7 @@ function MessagesContent() {
     hasMoreOlder,
     isFetchingOlder,
     isLoadingMessages,
+    loadingChatId,
     fetchOlderMessages,
     markAllAsRead,
   } = useCitizenChat();
@@ -392,6 +393,9 @@ function MessagesContent() {
   const [isUploadingImage, setIsUploadingImage] = useState(false);
   const [viewingImageUrl, setViewingImageUrl] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  // URL selection is applied once; polling must not re-apply it and override a
+  // thread the user explicitly picked from the list.
+  const appliedUrlSelectionRef = useRef<string | null>(null);
 
   const handleSelectImage = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -815,22 +819,29 @@ function MessagesContent() {
     const currentFullName = (user?.fullName || "").toLowerCase();
 
     // 1. Include active chat threads from Supabase matching the current activeDesk
-    const relevantDbChats = dbChatThreads.filter((chat: any) => {
-      if (activeDesk === "admin") {
-        return (
-          chat.assigned_vet_name === "CVO Inquiry & Admin Desk" ||
-          chat.subject?.toLowerCase().includes("admin")
-        );
-      } else {
-        return (
-          chat.assigned_vet_name !== "CVO Inquiry & Admin Desk" &&
-          !chat.subject?.toLowerCase().includes("admin")
-        );
-      }
-    });
+    const relevantDbChats = dbChatThreads
+      .filter((chat: any) => {
+        if (activeDesk === "admin") {
+          return (
+            chat.assigned_vet_name === "CVO Inquiry & Admin Desk" ||
+            chat.subject?.toLowerCase().includes("admin")
+          );
+        } else {
+          return (
+            chat.assigned_vet_name !== "CVO Inquiry & Admin Desk" &&
+            !chat.subject?.toLowerCase().includes("admin")
+          );
+        }
+      })
+      // Keep the most recent chat for each owner when deduplicating below.
+      .sort((a: any, b: any) => {
+        const aTime = new Date(a.last_message_at || a.created_at || 0).getTime() || 0;
+        const bTime = new Date(b.last_message_at || b.created_at || 0).getTime() || 0;
+        return bTime - aTime;
+      });
 
     for (const chat of relevantDbChats) {
-      const ownerId = chat.owner_id || chat.id;
+      const ownerId = chat.owner_id || chat.users?.id || chat.id;
 
       // PREVENT SELF-CHAT BUG: Staff (Admin / Vet) cannot chat with themselves!
       if (currentUserId && (chat.owner_id === currentUserId || chat.id === currentUserId)) {
@@ -845,6 +856,9 @@ function MessagesContent() {
         continue;
       }
 
+      // One row per pet owner. A user can have more than one chat row; without
+      // this guard the same owner shows up multiple times in the staff list.
+      if (ownerId && seenUserIds.has(ownerId)) continue;
       if (ownerId) seenUserIds.add(ownerId);
 
       const userRecord = dbRegisteredUsers.find((u: any) => u.id === chat.owner_id);
@@ -920,23 +934,44 @@ function MessagesContent() {
       });
     }
 
-    return list;
+    // New messages should always rise to the top, even if the chats row's
+    // last_message_at is stale — the latest message timestamp wins.
+    return list.sort((a: any, b: any) => {
+      const getTime = (thread: any) => {
+        const raw = thread.latest_message_item?.created_at || thread.last_message_at || 0;
+        const time = new Date(raw).getTime();
+        return Number.isFinite(time) ? time : 0;
+      };
+      return getTime(b) - getTime(a);
+    });
   }, [dbChatThreads, dbRegisteredUsers, allRegisteredPets, activeDesk, user]);
 
-  // Handle URL query parameters for explicit desk / chat selection
+  // Handle URL query parameters once. The thread list refreshes every few
+  // seconds, so re-applying the params here used to yank the user back to the
+  // first/latest conversation after they picked someone else.
   useEffect(() => {
+    const selectionKey = `${paramDesk || ""}|${paramChatId || ""}|${paramOwnerId || ""}`;
+    if (appliedUrlSelectionRef.current === selectionKey) return;
+
     if (isVetAccount) {
       if (activeDesk !== "vet") setActiveDesk("vet");
     } else if (paramDesk === "admin" || paramDesk === "vet") {
       setActiveDesk(paramDesk);
     }
+
     if (paramChatId) {
       setActiveChatId(paramChatId);
-    } else if (paramOwnerId && unifiedPetOwnerThreads.length > 0) {
+      appliedUrlSelectionRef.current = selectionKey;
+    } else if (paramOwnerId) {
+      // Wait until the list is available before resolving an owner id.
+      if (unifiedPetOwnerThreads.length === 0) return;
       const match = unifiedPetOwnerThreads.find((t: any) => t.owner_id === paramOwnerId);
       if (match?.id) {
         setActiveChatId(match.id);
       }
+      appliedUrlSelectionRef.current = selectionKey;
+    } else {
+      appliedUrlSelectionRef.current = selectionKey;
     }
   }, [isVetAccount, paramDesk, paramChatId, paramOwnerId, unifiedPetOwnerThreads, setActiveDesk, setActiveChatId, activeDesk]);
 
@@ -1008,36 +1043,54 @@ function MessagesContent() {
     }
   }, [isVeterinarian, activeDesk, vetChat?.id, adminChat?.id, setActiveChatId]);
 
-  // Sync active thread selection: automatically select the top thread if none is selected (for staff only!)
+  // Only pick the top thread when nothing is selected. An explicit selection
+  // (including a real chat id resolved from a thread- id) must never be
+  // overwritten just because the polling list hasn't caught up yet.
   useEffect(() => {
-    if (isVeterinarian && unifiedPetOwnerThreads.length > 0) {
-      const exists = unifiedPetOwnerThreads.some(
-        (t: any) =>
-          t.id === activeChatId ||
-          t.owner_id === activeChatId ||
-          `thread-${t.owner_id}` === activeChatId
-      );
-      if (!activeChatId || !exists) {
-        setActiveChatId(unifiedPetOwnerThreads[0].id);
-      }
+    if (isVeterinarian && !activeChatId && unifiedPetOwnerThreads.length > 0) {
+      setActiveChatId(unifiedPetOwnerThreads[0].id);
     }
   }, [isVeterinarian, unifiedPetOwnerThreads, activeChatId, setActiveChatId]);
 
 
-  // Current active conversation details
+  // Current active conversation details. Never fall back to the first thread
+  // while a specific chat is selected — that made the profile/skeleton appear
+  // to jump to the latest user while a newly picked thread was loading.
   const activeThread = useMemo(() => {
-    if (unifiedPetOwnerThreads.length > 0) {
-      return (
-        unifiedPetOwnerThreads.find(
-          (t: any) =>
-            t.id === activeChatId ||
-            t.owner_id === activeChatId ||
-            `thread-${t.owner_id}` === activeChatId
-        ) || unifiedPetOwnerThreads[0]
-      );
+    if (!activeChatId) {
+      return unifiedPetOwnerThreads[0] || null;
     }
+
+    const exact = unifiedPetOwnerThreads.find(
+      (t: any) =>
+        t.id === activeChatId ||
+        t.owner_id === activeChatId ||
+        `thread-${t.owner_id}` === activeChatId
+    );
+    if (exact) return exact;
+
+    // The load may have resolved a thread- id into a real chat id before the
+    // polling list caught up; match that chat back to its owner.
+    const ownerIdFromChat = dbChatThreads.find((c: any) => c.id === activeChatId)?.owner_id;
+    const ownerId =
+      ownerIdFromChat ||
+      (activeChatId.startsWith("thread-") ? activeChatId.slice("thread-".length) : null);
+    if (ownerId) {
+      return unifiedPetOwnerThreads.find((t: any) => t.owner_id === ownerId) || null;
+    }
+
     return null;
-  }, [unifiedPetOwnerThreads, activeChatId]);
+  }, [unifiedPetOwnerThreads, activeChatId, dbChatThreads]);
+
+  // Only show the skeleton when this specific user actually has message data.
+  const hasMessageDataForActiveUser = Boolean(
+    activeThread?.latest_message_item ||
+      (activeThread?.hasRealDbChat &&
+        activeThread?.last_message &&
+        !/^(Tap to consult|Inquiry open on file)$/i.test(
+          String(activeThread.last_message).trim()
+        ))
+  );
 
   // Strictly scoped messages for the currently active conversation
   const activeChatMessages = useMemo(() => {
@@ -2254,28 +2307,6 @@ function MessagesContent() {
               </div>
             )}
 
-            {/* Initial loading skeleton */}
-            {isLoadingMessages && activeChatMessages.length === 0 && !activeChatId?.startsWith("thread-") && (
-              <div className="py-4 space-y-4 animate-in fade-in duration-200">
-                <div className="flex items-start gap-2">
-                  <div className="size-8 rounded-full bg-muted animate-pulse shrink-0" />
-                  <div className="space-y-1.5">
-                    <div className="h-8 w-44 rounded-2xl rounded-tl-xs bg-muted/80 animate-pulse" />
-                    <div className="h-6 w-28 rounded-2xl bg-muted/60 animate-pulse" />
-                  </div>
-                </div>
-                <div className="flex justify-end">
-                  <div className="h-8 w-48 rounded-2xl rounded-br-xs bg-primary/20 animate-pulse" />
-                </div>
-                <div className="flex items-start gap-2">
-                  <div className="size-8 rounded-full bg-muted animate-pulse shrink-0" />
-                  <div className="h-10 w-56 rounded-2xl rounded-tl-xs bg-muted/80 animate-pulse" />
-                </div>
-                <div className="flex justify-end">
-                  <div className="h-8 w-32 rounded-2xl rounded-br-xs bg-primary/20 animate-pulse" />
-                </div>
-              </div>
-            )}
             {/* Friendly Conversation Header */}
             <div className="text-center py-6 space-y-2 border-b border-border/30 mb-4">
               {isVeterinarian ? (
@@ -2354,6 +2385,34 @@ function MessagesContent() {
                 )}
               </div>
             </div>
+
+            {/* Initial loading skeleton — below the profile, only for the active
+                conversation and only when that user actually has message data */}
+            {isLoadingMessages &&
+              loadingChatId === activeChatId &&
+              hasMessageDataForActiveUser &&
+              activeChatMessages.length === 0 &&
+              !activeChatId?.startsWith("thread-") && (
+                <div className="py-4 space-y-4 animate-in fade-in duration-200">
+                  <div className="flex items-start gap-2">
+                    <div className="size-8 rounded-full bg-muted animate-pulse shrink-0" />
+                    <div className="space-y-1.5">
+                      <div className="h-8 w-44 rounded-2xl rounded-tl-xs bg-muted/80 animate-pulse" />
+                      <div className="h-6 w-28 rounded-2xl bg-muted/60 animate-pulse" />
+                    </div>
+                  </div>
+                  <div className="flex justify-end">
+                    <div className="h-8 w-48 rounded-2xl rounded-br-xs bg-primary/20 animate-pulse" />
+                  </div>
+                  <div className="flex items-start gap-2">
+                    <div className="size-8 rounded-full bg-muted animate-pulse shrink-0" />
+                    <div className="h-10 w-56 rounded-2xl rounded-tl-xs bg-muted/80 animate-pulse" />
+                  </div>
+                  <div className="flex justify-end">
+                    <div className="h-8 w-32 rounded-2xl rounded-br-xs bg-primary/20 animate-pulse" />
+                  </div>
+                </div>
+              )}
 
             {/* Render Messages */}
             {activeChatMessages.map((msg, idx) => {

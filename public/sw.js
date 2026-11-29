@@ -1,5 +1,6 @@
 // SyncVet Progressive Web App (PWA) Service Worker
-const CACHE_NAME = "syncvet-pwa-v1";
+// Bump this whenever fetch handling changes so existing installs replace the old worker.
+const CACHE_NAME = "syncvet-pwa-v2";
 
 const PRECACHE_ASSETS = [
   "/offline",
@@ -97,27 +98,33 @@ self.addEventListener("fetch", (event) => {
         if (cachedResponse) {
           return cachedResponse;
         }
-        return fetch(request).then((networkResponse) => {
-          if (networkResponse && networkResponse.status === 200) {
-            const responseClone = networkResponse.clone();
-            caches.open(CACHE_NAME).then((cache) => {
-              cache.put(request, responseClone);
-            });
-          }
-          return networkResponse;
-        });
+        return fetch(request)
+          .then((networkResponse) => {
+            if (networkResponse && networkResponse.status === 200) {
+              const responseClone = networkResponse.clone();
+              caches.open(CACHE_NAME).then((cache) => {
+                cache.put(request, responseClone);
+              });
+            }
+            return networkResponse;
+          })
+          // caches.match() can resolve to undefined; respondWith() requires a
+          // real Response or the browser reports a FetchEvent network error.
+          .catch(() => new Response("Offline", { status: 503 }));
       })
     );
     return;
   }
 
-  // 3. All other requests: Network with fallback to cache
+  // 3. All other requests: Network with fallback to cache, then a valid
+  // offline Response. Returning `undefined` here breaks the FetchEvent.
   event.respondWith(
     fetch(request)
-      .then((response) => {
-        return response;
+      .then((response) => response)
+      .catch(async () => {
+        const cached = await caches.match(request);
+        return cached || new Response("Offline", { status: 503 });
       })
-      .catch(() => caches.match(request))
   );
 });
 

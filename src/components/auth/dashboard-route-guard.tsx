@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useRouter, usePathname } from "next/navigation";
 import { useUser } from "@clerk/nextjs";
 import { useQuery } from "@tanstack/react-query";
@@ -42,7 +42,11 @@ export function DashboardRouteGuard({ children }: { children: React.ReactNode })
   const { user, isLoaded } = useUser();
   const supabase = useMemo(() => getPublicSupabaseClient(), []);
 
-  const { data: dbUser, isLoading: isDbLoading } = useQuery({
+  const {
+    data: dbUser,
+    isLoading: isDbLoading,
+    refetch: refetchProfile,
+  } = useQuery({
     queryKey: [ONBOARDING_PROFILE_QUERY_KEY, user?.id],
     queryFn: async () => {
       if (!user?.id) return null;
@@ -53,6 +57,8 @@ export function DashboardRouteGuard({ children }: { children: React.ReactNode })
       );
     },
     enabled: isLoaded && !!user?.id,
+    retry: 1,
+    retryDelay: 1000,
   });
 
   const metadata = user?.unsafeMetadata as {
@@ -116,6 +122,58 @@ export function DashboardRouteGuard({ children }: { children: React.ReactNode })
       router.replace("/dashboard");
     }
   }, [isProfileIncomplete, isPetOwnerUnauthorized, isStaffOnPetOwnerRoute, isNonAdminOnManageUsers, router]);
+
+  // Never let the full-page skeleton trap the user if auth or the profile
+  // request hangs (e.g. a Supabase 504 that React Query keeps retrying).
+  const isBlocking =
+    !isLoaded ||
+    isDbLoading ||
+    isProfileIncomplete ||
+    isPetOwnerUnauthorized ||
+    isStaffOnPetOwnerRoute ||
+    isNonAdminOnManageUsers;
+  const [showResolutionError, setShowResolutionError] = useState(false);
+
+  useEffect(() => {
+    if (!isBlocking) {
+      setShowResolutionError(false);
+      return;
+    }
+    const timer = setTimeout(() => setShowResolutionError(true), 6000);
+    return () => clearTimeout(timer);
+  }, [isBlocking]);
+
+  if (isBlocking && showResolutionError) {
+    return (
+      <div className="flex min-h-[60vh] flex-col items-center justify-center gap-3 p-6 text-center">
+        <p className="text-sm font-semibold text-foreground">
+          Taking longer than expected to load your account.
+        </p>
+        <p className="text-xs text-muted-foreground max-w-md">
+          The profile service may be temporarily unavailable. Please retry or reload the page.
+        </p>
+        <div className="flex gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setShowResolutionError(false);
+              refetchProfile();
+            }}
+            className="rounded-lg border border-border px-3 py-1.5 text-xs font-semibold hover:bg-muted"
+          >
+            Retry
+          </button>
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            className="rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground hover:bg-primary/90"
+          >
+            Reload page
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   // Show skeleton during auth/role resolution or while redirecting unauthorized user
   if (!isLoaded || isDbLoading) {

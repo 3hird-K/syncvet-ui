@@ -37,20 +37,35 @@ export async function fetchOnboardingProfile(
 ): Promise<OnboardingProfile | null> {
   const columns = "role, profile_completed, phone_number, address";
 
-  let { data } = await supabase
-    .from("users")
-    .select(columns)
-    .eq("id", userId)
-    .maybeSingle();
+  // Supabase can return 504s in production. Without a timeout this query can
+  // stay pending indefinitely and keep the dashboard skeleton on screen.
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5000);
 
-  if (!data && email) {
-    const byEmail = await supabase
+  try {
+    const byId = await supabase
       .from("users")
       .select(columns)
-      .ilike("email", email)
+      .eq("id", userId)
+      .abortSignal(controller.signal)
       .maybeSingle();
-    data = byEmail.data;
-  }
+    if (byId.error) throw byId.error;
 
-  return (data as OnboardingProfile | null) ?? null;
+    let data = byId.data;
+
+    if (!data && email) {
+      const byEmail = await supabase
+        .from("users")
+        .select(columns)
+        .ilike("email", email)
+        .abortSignal(controller.signal)
+        .maybeSingle();
+      if (byEmail.error) throw byEmail.error;
+      data = byEmail.data;
+    }
+
+    return (data as OnboardingProfile | null) ?? null;
+  } finally {
+    clearTimeout(timeout);
+  }
 }

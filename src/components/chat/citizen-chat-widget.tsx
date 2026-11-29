@@ -841,6 +841,15 @@ export function CitizenChatWidget() {
           setActiveChatHeadIds((prev) =>
             prev.includes(targetContactId) ? prev : [...prev, targetContactId]
           );
+
+          // While the user is on another page, pop the small chat window open
+          // so the new message is actually visible, not just a badge.
+          setOpenChatIds((prev) => {
+            if (prev.includes(targetContactId)) return prev;
+            return prev.length >= 2
+              ? [prev[prev.length - 1], targetContactId]
+              : [...prev, targetContactId];
+          });
         }
       )
       .subscribe();

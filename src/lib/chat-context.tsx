@@ -2,6 +2,7 @@
 
 import React, { createContext, useContext, useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { useUser } from "@clerk/nextjs";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { getPublicSupabaseClient } from "@/lib/supabase/client";
 import { useOptionalCVO } from "@/lib/cvo-context";
 import { toast } from "sonner";
@@ -10,6 +11,10 @@ import { deleteChatImage } from "@/lib/image-compression";
 
 export const UNIFIED_VET_NAME = "Dr. Helen Ann P. Tacandong, DVM";
 export const UNIFIED_VET_BADGE = "City Veterinarian • CVO";
+
+/** Only the newest slice is loaded up front; older history is fetched on demand. */
+export const INITIAL_MESSAGE_LIMIT = 10;
+export const OLDER_MESSAGE_LIMIT = 10;
 
 export interface ChatMessageItem {
   id: string;
@@ -271,10 +276,16 @@ export interface ChatContextType {
       recipientId?: string | null;
     }
   ) => void;
-  refetchMessages: (explicitChatId?: string | null, deskOverride?: "vet" | "admin") => Promise<void>;
+  refetchMessages: (
+    explicitChatId?: string | null,
+    deskOverride?: "vet" | "admin",
+    silent?: boolean
+  ) => Promise<void>;
   hasMoreOlder: boolean;
   isFetchingOlder: boolean;
   isLoadingMessages: boolean;
+  /** Chat currently being fetched for the first time; background polls don't set this. */
+  loadingChatId: string | null;
   fetchOlderMessages: () => Promise<void>;
   broadcastMessageRead: (chatId: string) => void;
 }
@@ -334,9 +345,8 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
 
   // Initial messages state (empty if new, allowing the default view to display)
   const [messages, setMessages] = useState<ChatMessageItem[]>([]);
-  const [hasMoreOlder, setHasMoreOlder] = useState(false);
-  const [isFetchingOlder, setIsFetchingOlder] = useState(false);
-  const [isLoadingMessages, setIsLoadingMessages] = useState(false);
+  // Older pages are owned by TanStack Query's infinite query below, so they
+  // are cached per conversation instead of being re-fetched from scratch.
 
   const setActiveChatId = useCallback((id: string | null) => {
     _setActiveChatId(id);
@@ -419,302 +429,252 @@ function normalizeAndDeduplicate(list: ChatMessageItem[]): ChatMessageItem[] {
   return result;
 }
 
-  // Load saved local messages or query Supabase chat table if it exists
-  const refetchMessages = useCallback(
-    async (explicitChatId?: string | null, deskOverride?: "vet" | "admin") => {
-      if (!isLoaded || !user?.id) return;
+// Shared mapper so the initial page, older pages and realtime inserts all
+// produce the same ChatMessageItem shape.
+function mapDbMessage(m: any): ChatMessageItem {
+  const isAdmin =
+    m.sender_role === "Admin" ||
+    m.sender_role === "Administrator" ||
+    m.sender_name?.includes("Admin");
+  const isStaff = m.sender_role !== "Pet Owner";
+  const meta = parseAttachmentMeta(m.attachment_url);
+  const isUnsent = m.message_text === "__UNSENT__" || meta.isUnsent === true;
 
-      try {
-        const currentDesk = deskOverride !== undefined ? deskOverride : activeDeskRef.current;
-        const targetDeskVetName =
-          currentDesk === "admin" ? "CVO Inquiry & Admin Desk" : UNIFIED_VET_NAME;
+  return {
+    id: m.id,
+    chatId: m.chat_id,
+    senderId: m.sender_id,
+    senderRole: isAdmin ? "Admin" : isStaff ? "Veterinarian" : "Pet Owner",
+    senderName: isAdmin
+      ? "CVO Inquiry & Admin Desk"
+      : isStaff
+      ? UNIFIED_VET_NAME
+      : m.sender_name,
+    actualSenderName: isStaff
+      ? m.users?.full_name ||
+        (m.sender_name && m.sender_name !== UNIFIED_VET_NAME && !m.sender_name.includes("Admin")
+          ? m.sender_name
+          : undefined)
+      : undefined,
+    actualSenderId: m.sender_id,
+    badge: isAdmin ? "City Veterinary Office Admin" : isStaff ? UNIFIED_VET_BADGE : undefined,
+    text: isUnsent ? "" : m.message_text,
+    isUnsent,
+    timestamp: new Intl.DateTimeFormat("en-PH", {
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: true,
+    }).format(new Date(m.created_at)),
+    createdAt: m.created_at,
+    isRead: m.is_read,
+    reaction: isUnsent ? undefined : meta.reaction,
+    replyTo: isUnsent ? undefined : meta.replyTo,
+    imageUrl: isUnsent ? undefined : meta.imageUrl,
+  };
+}
 
-        let targetChatId: string | null = null;
-        if (explicitChatId && explicitChatId !== "desk-switch") {
-          targetChatId = explicitChatId;
-        } else if (explicitChatId === "desk-switch" || (deskOverride !== undefined && deskOverride !== activeDeskRef.current)) {
-          targetChatId = null;
-        } else {
-          targetChatId = activeChatIdRef.current;
-        }
+  // Resolve a "thread-<ownerId>" (or a citizen's own chat) into a real chat id.
+  // Kept separate from message fetching so TanStack Query can cache it.
+  const resolveChatId = useCallback(
+    async (requestedChatId: string | null, desk: "vet" | "admin"): Promise<string | null> => {
+      if (!isLoaded || !user?.id) return null;
 
-        // If explicitly passed null (e.g. pristine channel with no chats), clear messages
-        if (explicitChatId === null) {
-          setMessages([]);
-          setIsLoadingMessages(false);
-          return;
-        }
+      const targetDeskVetName =
+        desk === "admin" ? "CVO Inquiry & Admin Desk" : UNIFIED_VET_NAME;
 
-        // If targetChatId is synthetic (thread-user_...), resolve real DB chat for this owner AND desk
-        if (targetChatId && !isValidUuid(targetChatId)) {
-          const ownerId = targetChatId.replace(/^thread-/, "");
-          const { data: foundChat } = await supabase
-            .from("chats")
-            .select("id")
-            .eq("owner_id", ownerId)
-            .eq("assigned_vet_name", targetDeskVetName)
-            .maybeSingle();
-
-          if (foundChat?.id) {
-            targetChatId = foundChat.id;
-            _setActiveChatId(foundChat.id);
-            activeChatIdRef.current = foundChat.id;
-          } else {
-            // New owner with no messages yet on this desk
-            setMessages([]);
-            setIsLoadingMessages(false);
-            return;
-          }
-        }
-
-        // If targetChatId is still missing, try finding user's own chat on this desk (citizens only)
-        if (!targetChatId) {
-          if (isStaffUser) {
-            setMessages([]);
-            setIsLoadingMessages(false);
-            return;
-          }
-
-          const { data: ownChat } = await supabase
-            .from("chats")
-            .select("id, status")
-            .eq("owner_id", user.id)
-            .eq("assigned_vet_name", targetDeskVetName)
-            .maybeSingle();
-
-          if (ownChat?.id) {
-            targetChatId = ownChat.id;
-            _setActiveChatId(ownChat.id);
-            activeChatIdRef.current = ownChat.id;
-          } else {
-            setMessages([]);
-            setIsLoadingMessages(false);
-            return;
-          }
-        }
-
-      if (targetChatId && isValidUuid(targetChatId)) {
-        setIsLoadingMessages(true);
-        const { data: msgRows, error: msgError } = await supabase
-          .from("chat_messages")
-          .select("*, users:sender_id(full_name, email)")
-          .eq("chat_id", targetChatId)
-          .order("created_at", { ascending: false })
-          .limit(30);
-
-        setIsLoadingMessages(false);
-
-        if (!msgError && msgRows && msgRows.length > 0) {
-          setHasMoreOlder(msgRows.length === 30);
-          const filteredRows = msgRows.filter((m: any) => {
-            const meta = parseAttachmentMeta(m.attachment_url);
-            if (isMessageRemovedForUser(meta, user?.id, user?.primaryEmailAddress?.emailAddress)) return false;
-            if (isMessageLocallyRemoved(m.id, user?.id)) return false;
-            return true;
-          });
-          const chronological = [...filteredRows].reverse();
-          const mapped: ChatMessageItem[] = chronological.map((m: any) => {
-            const isAdmin =
-              m.sender_role === "Admin" ||
-              m.sender_role === "Administrator" ||
-              m.sender_name?.includes("Admin");
-            const isStaff = m.sender_role !== "Pet Owner";
-            const meta = parseAttachmentMeta(m.attachment_url);
-            const isUnsent = m.message_text === "__UNSENT__" || meta.isUnsent === true;
-            return {
-              id: m.id,
-              chatId: m.chat_id,
-                senderId: m.sender_id,
-                senderRole: isAdmin ? "Admin" : isStaff ? "Veterinarian" : "Pet Owner",
-                senderName: isAdmin
-                  ? "CVO Inquiry & Admin Desk"
-                  : isStaff
-                  ? UNIFIED_VET_NAME
-                  : m.sender_name,
-                actualSenderName: isStaff
-                  ? (m.users?.full_name || (m.sender_name && m.sender_name !== UNIFIED_VET_NAME && !m.sender_name.includes("Admin") ? m.sender_name : undefined))
-                  : undefined,
-                actualSenderId: m.sender_id,
-                badge: isAdmin
-                  ? "City Veterinary Office Admin"
-                  : isStaff
-                  ? UNIFIED_VET_BADGE
-                  : undefined,
-                text: isUnsent ? "" : m.message_text,
-                isUnsent,
-                timestamp: new Intl.DateTimeFormat("en-PH", {
-                  hour: "2-digit",
-                  minute: "2-digit",
-                  hour12: true,
-                }).format(new Date(m.created_at)),
-                createdAt: m.created_at,
-                isRead: m.is_read,
-                reaction: isUnsent ? undefined : meta.reaction,
-                replyTo: isUnsent ? undefined : meta.replyTo,
-                imageUrl: isUnsent ? undefined : meta.imageUrl,
-              };
-            });
-
-          const rxMap: Record<string, string> = {};
-          mapped.forEach((m) => {
-            if (m.reaction) rxMap[m.id] = m.reaction;
-          });
-          setReactions((prev) => ({ ...prev, ...rxMap }));
-
-          const readMapped = isOpenRef.current
-            ? mapped.map((m) => {
-                const isIncoming = isStaffUser
-                  ? m.senderRole === "Pet Owner"
-                  : m.senderRole !== "Pet Owner";
-                return isIncoming ? { ...m, isRead: true } : m;
-              })
-            : mapped;
-
-          const newNormalized = normalizeAndDeduplicate(readMapped);
-
-          setMessages((prev) => {
-            // STRICT ISOLATION: Only preserve older items that belong specifically to this targetChatId!
-            const olderItems = prev.filter(
-              (p) => p.chatId === targetChatId && !newNormalized.some((n) => n.id === p.id)
-            );
-            const merged = [...olderItems, ...newNormalized].sort(
-              (a, b) => new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime()
-            );
-
-            // Avoid triggering state change if items are completely unchanged
-            if (
-              prev.length === merged.length &&
-              prev.every(
-                (m, i) =>
-                  m.id === merged[i].id &&
-                  m.text === merged[i].text &&
-                  m.reaction === merged[i].reaction &&
-                  m.isRead === merged[i].isRead
-              )
-            ) {
-              return prev;
-            }
-            return normalizeAndDeduplicate(merged);
-          });
-
-          if (isOpenRef.current) {
-            const query = supabase
-              .from("chat_messages")
-              .update({ is_read: true })
-              .eq("chat_id", targetChatId);
-
-            if (isStaffUser) {
-              query.eq("sender_role", "Pet Owner");
-            } else {
-              query.neq("sender_role", "Pet Owner");
-            }
-            query.then(() => {});
-          }
-          return;
-        } else {
-          // Empty chat thread or error: strictly reset messages to prevent cross-chat data leakage!
-          setMessages([]);
-          setHasMoreOlder(false);
-          return;
-        }
+      if (requestedChatId && requestedChatId !== "desk-switch" && isValidUuid(requestedChatId)) {
+        return requestedChatId;
       }
-    } catch {
-      setIsLoadingMessages(false);
-    }
-  }, [isLoaded, user?.id, supabase, isStaffUser]);
 
-  const fetchOlderMessages = useCallback(async () => {
-    if (!activeChatIdRef.current || !hasMoreOlder || isFetchingOlder || messages.length === 0) return;
-    const oldest = messages[0];
-    if (!oldest?.createdAt) return;
+      if (requestedChatId && requestedChatId !== "desk-switch") {
+        const ownerId = requestedChatId.replace(/^thread-/, "");
+        const { data } = await supabase
+          .from("chats")
+          .select("id")
+          .eq("owner_id", ownerId)
+          .eq("assigned_vet_name", targetDeskVetName)
+          .maybeSingle();
+        return data?.id || null;
+      }
 
-    setIsFetchingOlder(true);
-    try {
-      const { data: olderRows } = await supabase
+      if (isStaffUser) return null;
+
+      const { data } = await supabase
+        .from("chats")
+        .select("id, status")
+        .eq("owner_id", user.id)
+        .eq("assigned_vet_name", targetDeskVetName)
+        .maybeSingle();
+      return data?.id || null;
+    },
+    [isLoaded, user?.id, isStaffUser, supabase]
+  );
+
+  const chatIdQuery = useQuery({
+    queryKey: ["chat-target-id", activeChatId, activeDesk, user?.id, isStaffUser],
+    queryFn: () => resolveChatId(activeChatId, activeDesk),
+    enabled: isLoaded && !!user?.id,
+    staleTime: 30_000,
+    retry: 1,
+  });
+
+  const resolvedChatId = chatIdQuery.data ?? null;
+  const loadedChatIdRef = useRef<string | null>(null);
+
+  // Promote a resolved synthetic thread id into the real active chat id.
+  useEffect(() => {
+    if (!resolvedChatId || activeChatId === resolvedChatId) return;
+    _setActiveChatId(resolvedChatId);
+    activeChatIdRef.current = resolvedChatId;
+  }, [resolvedChatId, activeChatId]);
+
+  // Clear stale history whenever the loaded conversation changes.
+  useEffect(() => {
+    if (loadedChatIdRef.current === resolvedChatId) return;
+    loadedChatIdRef.current = resolvedChatId;
+    setMessages([]);
+    setReactions({});
+  }, [resolvedChatId]);
+
+  // Page 0 is the newest 10 messages. Older pages are fetched only when the
+  // user scrolls/clicks "Load older messages", and TanStack caches them.
+  type MessageCursor = { createdAt: string; id: string };
+
+  const messagesQuery = useInfiniteQuery({
+    queryKey: ["chat-messages", resolvedChatId, user?.id],
+    queryFn: async ({ pageParam, signal }): Promise<{ rows: any[]; nextCursor: MessageCursor | null }> => {
+      if (!resolvedChatId) return { rows: [], nextCursor: null };
+
+      const limit = pageParam ? OLDER_MESSAGE_LIMIT : INITIAL_MESSAGE_LIMIT;
+      let builder = supabase
         .from("chat_messages")
         .select("*, users:sender_id(full_name, email)")
-        .eq("chat_id", activeChatIdRef.current)
-        .lt("created_at", oldest.createdAt)
+        .eq("chat_id", resolvedChatId)
         .order("created_at", { ascending: false })
-        .limit(30);
+        .limit(limit);
 
-      if (olderRows) {
-        if (olderRows.length < 30) {
-          setHasMoreOlder(false);
-        }
-        if (olderRows.length > 0) {
-          const filteredRows = olderRows.filter((m: any) => {
-            const meta = parseAttachmentMeta(m.attachment_url);
-            if (isMessageRemovedForUser(meta, user?.id, user?.primaryEmailAddress?.emailAddress)) return false;
-            if (isMessageLocallyRemoved(m.id, user?.id)) return false;
-            return true;
-          });
-          const chronological = [...filteredRows].reverse();
-          const mapped: ChatMessageItem[] = chronological.map((m: any) => {
-            const isAdmin =
-              m.sender_role === "Admin" ||
-              m.sender_role === "Administrator" ||
-              m.sender_name?.includes("Admin");
-            const isStaff = m.sender_role !== "Pet Owner";
-            const meta = parseAttachmentMeta(m.attachment_url);
-            const isUnsent = m.message_text === "__UNSENT__" || meta.isUnsent === true;
-            return {
-              id: m.id,
-              chatId: m.chat_id,
-                  senderId: m.sender_id,
-                  senderRole: isAdmin ? "Admin" : isStaff ? "Veterinarian" : "Pet Owner",
-                  senderName: isAdmin
-                    ? "CVO Inquiry & Admin Desk"
-                    : isStaff
-                    ? UNIFIED_VET_NAME
-                    : m.sender_name,
-                  actualSenderName: isStaff
-                    ? (m.users?.full_name || (m.sender_name && m.sender_name !== UNIFIED_VET_NAME && !m.sender_name.includes("Admin") ? m.sender_name : undefined))
-                    : undefined,
-                  actualSenderId: m.sender_id,
-                  badge: isAdmin
-                    ? "City Veterinary Office Admin"
-                    : isStaff
-                    ? UNIFIED_VET_BADGE
-                    : undefined,
-                  text: isUnsent ? "" : m.message_text,
-                  isUnsent,
-                  timestamp: new Intl.DateTimeFormat("en-PH", {
-                    hour: "2-digit",
-                    minute: "2-digit",
-                    hour12: true,
-                  }).format(new Date(m.created_at)),
-                  createdAt: m.created_at,
-                  isRead: m.is_read,
-                  reaction: isUnsent ? undefined : meta.reaction,
-                  replyTo: isUnsent ? undefined : meta.replyTo,
-                  imageUrl: isUnsent ? undefined : meta.imageUrl,
-                };
-              });
-
-          setMessages((prev) =>
-            normalizeAndDeduplicate([
-              ...mapped,
-              ...prev.filter((p) => p.chatId === activeChatIdRef.current),
-            ])
-          );
-        }
+      if (pageParam) {
+        builder = builder.lt("created_at", pageParam.createdAt);
       }
-    } catch {
-      // ignore
-    } finally {
-      setIsFetchingOlder(false);
-    }
-  }, [hasMoreOlder, isFetchingOlder, messages, supabase]);
 
-  // Periodic heartbeat polling to ensure realtime sync across all browsers
+      const { data, error } = await builder.abortSignal(signal);
+      if (error) throw error;
+
+      const rows = [...(data || [])].reverse();
+      const oldest = rows[0];
+      const nextCursor: MessageCursor | null =
+        rows.length === limit && oldest?.created_at
+          ? { createdAt: oldest.created_at, id: oldest.id }
+          : null;
+
+      return { rows, nextCursor };
+    },
+    initialPageParam: null as MessageCursor | null,
+    getNextPageParam: (lastPage) => lastPage.nextCursor,
+    enabled: !!resolvedChatId,
+    staleTime: 5_000,
+    gcTime: 60_000,
+    retry: 1,
+    refetchInterval: () => (typeof document !== "undefined" && !document.hidden ? 15_000 : false),
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: true,
+  });
+
+  const hasMoreOlder = messagesQuery.hasNextPage;
+  const isFetchingOlder = messagesQuery.isFetchingNextPage;
+  const isLoadingMessages = Boolean(resolvedChatId && messagesQuery.isPending);
+  const loadingChatId = isLoadingMessages ? resolvedChatId : null;
+
+  // Merge cached pages into the mutable message list (optimistic sends and
+  // reactions are kept in local state by design).
   useEffect(() => {
-    refetchMessages(activeChatId, activeDesk);
-    const interval = setInterval(() => {
-      refetchMessages(activeChatIdRef.current, activeDeskRef.current);
-    }, 2500);
-    return () => clearInterval(interval);
-  }, [refetchMessages, activeChatId, activeDesk]);
+    if (!resolvedChatId || !messagesQuery.data) return;
+
+    const rows = messagesQuery.data.pages.flatMap((page) => page.rows);
+    const filteredRows = rows.filter((m: any) => {
+      const meta = parseAttachmentMeta(m.attachment_url);
+      if (isMessageRemovedForUser(meta, user?.id, userEmail)) return false;
+      if (isMessageLocallyRemoved(m.id, user?.id)) return false;
+      return true;
+    });
+
+    const mapped = filteredRows.map(mapDbMessage);
+    const rxMap: Record<string, string> = {};
+    mapped.forEach((m) => {
+      if (m.reaction) rxMap[m.id] = m.reaction;
+    });
+    setReactions((prev) => ({ ...prev, ...rxMap }));
+
+    const readMapped = isOpenRef.current
+      ? mapped.map((m) => {
+          const isIncoming = isStaffUser
+            ? m.senderRole === "Pet Owner"
+            : m.senderRole !== "Pet Owner";
+          return isIncoming ? { ...m, isRead: true } : m;
+        })
+      : mapped;
+    const normalized = normalizeAndDeduplicate(readMapped);
+
+    setMessages((prev) => {
+      const olderItems = prev.filter(
+        (p) => p.chatId === resolvedChatId && !normalized.some((n) => n.id === p.id)
+      );
+      const merged = [...olderItems, ...normalized].sort(
+        (a, b) => new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime()
+      );
+
+      if (
+        prev.length === merged.length &&
+        prev.every(
+          (m, i) =>
+            m.id === merged[i].id &&
+            m.text === merged[i].text &&
+            m.reaction === merged[i].reaction &&
+            m.isRead === merged[i].isRead
+        )
+      ) {
+        return prev;
+      }
+      return normalizeAndDeduplicate(merged);
+    });
+
+    if (isOpenRef.current) {
+      const readQuery = supabase
+        .from("chat_messages")
+        .update({ is_read: true })
+        .eq("chat_id", resolvedChatId);
+      if (isStaffUser) {
+        readQuery.eq("sender_role", "Pet Owner");
+      } else {
+        readQuery.neq("sender_role", "Pet Owner");
+      }
+      readQuery.then(() => {});
+    }
+  }, [messagesQuery.data, resolvedChatId, user?.id, userEmail, isStaffUser, supabase]);
+
+  const refetchMessages = useCallback(
+    async (
+      _explicitChatId?: string | null,
+      _deskOverride?: "vet" | "admin",
+      _silent?: boolean
+    ) => {
+      await messagesQuery.refetch();
+    },
+    [messagesQuery.refetch]
+  );
+
+  const fetchOlderMessages = useCallback(async () => {
+    if (!messagesQuery.hasNextPage || messagesQuery.isFetchingNextPage) return;
+    try {
+      await messagesQuery.fetchNextPage();
+    } catch {
+      // TanStack keeps hasNextPage true so the loader can be retried.
+    }
+  }, [
+    messagesQuery.hasNextPage,
+    messagesQuery.isFetchingNextPage,
+    messagesQuery.fetchNextPage,
+  ]);
 
   const handleIncomingTyping = useCallback(
     (data: any) => {
@@ -780,12 +740,6 @@ function normalizeAndDeduplicate(list: ChatMessageItem[]): ChatMessageItem[] {
 
   useEffect(() => {
     let isSubscribed = true;
-
-    async function loadChatMessages() {
-      await refetchMessages();
-    }
-
-    loadChatMessages();
 
     // Initialize BroadcastChannel for local/multi-tab typing and reaction sync
     if (typeof window !== "undefined" && "BroadcastChannel" in window) {
@@ -1982,8 +1936,9 @@ function normalizeAndDeduplicate(list: ChatMessageItem[]): ChatMessageItem[] {
     activeDeskRef.current = desk;
     setActiveChatId(null);
     activeChatIdRef.current = null;
-    refetchMessages("desk-switch", desk);
-  }, [refetchMessages]);
+    // Changing activeDesk/activeChatId changes the query keys, which refetches
+    // the correct desk automatically — no manual refetch needed here.
+  }, [setActiveChatId]);
 
   const broadcastMessageRead = useCallback((chatId: string) => {
     try {
@@ -2030,6 +1985,7 @@ function normalizeAndDeduplicate(list: ChatMessageItem[]): ChatMessageItem[] {
         hasMoreOlder,
         isFetchingOlder,
         isLoadingMessages,
+        loadingChatId,
         fetchOlderMessages,
       }}
     >
