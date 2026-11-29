@@ -18,7 +18,7 @@ import {
   markMessageLocallyRemoved,
 } from "@/lib/chat-context";
 import { useCVO } from "@/lib/cvo-context";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { getPublicSupabaseClient } from "@/lib/supabase/client";
 import { useUser } from "@clerk/nextjs";
 import {
@@ -226,6 +226,7 @@ export function CitizenChatWidget() {
   const router = useRouter();
   const pathname = usePathname();
   const supabase = useMemo(() => getPublicSupabaseClient(), []);
+  const queryClient = useQueryClient();
   const {
     isOtherTyping,
     typingInfo,
@@ -777,7 +778,7 @@ export function CitizenChatWidget() {
       .on(
         "postgres_changes",
         { event: "INSERT", schema: "public", table: "chat_messages" },
-        (payload: any) => {
+        async (payload: any) => {
           const row = payload.new;
           if (!row) return;
           if (row.sender_id === user.id) return;
@@ -791,11 +792,39 @@ export function CitizenChatWidget() {
             }
           }
 
-          // For pet owners, only count messages that belong to their own chats
+          // Pet owners: verify ownership against `chats` instead of trusting only
+          // the cached list. A newly created thread may not be cached yet.
+          let ownerChat: any = null;
           if (!isStaff) {
-            const myChatIds = userChatsRef.current.map((c: any) => c.id).filter(Boolean);
-            if (myChatIds.length > 0 && !myChatIds.includes(row.chat_id)) {
-              return;
+            ownerChat =
+              userChatsRef.current.find((c: any) => c.id === row.chat_id) || null;
+
+            if (!ownerChat) {
+              const { data } = await supabase
+                .from("chats")
+                .select("id, assigned_vet_name, subject, owner_id")
+                .eq("id", row.chat_id)
+                .eq("owner_id", user.id)
+                .maybeSingle();
+
+              if (!data?.id) return;
+              ownerChat = data;
+
+              // Teach the cached query about the new chat so the next message
+              // does not need another ownership lookup.
+              queryClient.setQueryData(
+                ["citizen-widget-user-chats", user.id],
+                (old: any[] | undefined) => {
+                  const current = old || [];
+                  return current.some((c: any) => c.id === data.id)
+                    ? current
+                    : [...current, data];
+                }
+              );
+              userChatsRef.current = [
+                ...userChatsRef.current.filter((c: any) => c.id !== data.id),
+                data,
+              ];
             }
           }
 
@@ -804,10 +833,15 @@ export function CitizenChatWidget() {
             : row.sender_role !== "Pet Owner";
           if (!isFromOther) return;
 
+          const chatIsAdmin = !!ownerChat && (
+            ownerChat.assigned_vet_name?.includes("Admin") ||
+            ownerChat.subject?.toLowerCase().includes("admin")
+          );
           const isAdmin =
             row.sender_role === "Admin" ||
             row.sender_role === "Administrator" ||
-            row.sender_name?.includes("Admin");
+            row.sender_name?.includes("Admin") ||
+            chatIsAdmin;
           const isFromStaff = row.sender_role !== "Pet Owner";
 
           let targetContactId = "vet";
@@ -857,7 +891,7 @@ export function CitizenChatWidget() {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [user?.id, isStaff, isVet, supabase]);
+  }, [user?.id, isStaff, isVet, supabase, queryClient]);
 
   const handleOpenContact = useCallback((contactId: string) => {
     markContactAsRead(contactId);
@@ -1710,7 +1744,12 @@ function FacebookMessengerWindow({
           query.eq("owner_id", user.id);
         }
 
-        const { data: foundChat } = await query.maybeSingle();
+        // Use limit(1) instead of maybeSingle(): a user can have more than one
+        // chat row for the same desk, and the newest one should win.
+        const { data: foundChats } = await query
+          .order("last_message_at", { ascending: false, nullsFirst: false })
+          .limit(1);
+        const foundChat = foundChats?.[0];
         if (foundChat?.id) {
           chatId = foundChat.id;
           activeChatDbIdRef.current = foundChat.id;

@@ -345,6 +345,10 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
 
   // Initial messages state (empty if new, allowing the default view to display)
   const [messages, setMessages] = useState<ChatMessageItem[]>([]);
+  const messagesRef = useRef<ChatMessageItem[]>([]);
+  useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
   // Older pages are owned by TanStack Query's infinite query below, so they
   // are cached per conversation instead of being re-fetched from scratch.
 
@@ -1053,7 +1057,11 @@ function mapDbMessage(m: any): ChatMessageItem {
         ({ payload }: any) => {
           if (!payload?.messageId) return;
           const rxVal = payload.reaction || undefined;
+
+          // No-op when nothing changed; otherwise this broadcast would create a
+          // new state object on every event and cause render loops.
           setReactions((prev) => {
+            if ((rxVal ? prev[payload.messageId] : undefined) === rxVal) return prev;
             const next = { ...prev };
             if (rxVal) {
               next[payload.messageId] = rxVal;
@@ -1062,11 +1070,15 @@ function mapDbMessage(m: any): ChatMessageItem {
             }
             return next;
           });
-          setMessages((prev) =>
-            prev.map((m) =>
-              m.id === payload.messageId ? { ...m, reaction: rxVal } : m
-            )
-          );
+          setMessages((prev) => {
+            let changed = false;
+            const next = prev.map((m) => {
+              if (m.id !== payload.messageId || m.reaction === rxVal) return m;
+              changed = true;
+              return { ...m, reaction: rxVal };
+            });
+            return changed ? next : prev;
+          });
         }
       )
       .on(
@@ -1075,15 +1087,19 @@ function mapDbMessage(m: any): ChatMessageItem {
         ({ payload }: any) => {
           if (!payload?.chatId) return;
           if (payload.readByUserId && payload.readByUserId === user?.id) return;
-          setMessages((prev) =>
-            prev.map((m) => {
+          setMessages((prev) => {
+            let changed = false;
+            const next = prev.map((m) => {
               if (m.chatId && m.chatId !== payload.chatId) return m;
               const isOutgoing = isStaffUser
                 ? m.senderRole !== "Pet Owner"
                 : m.senderRole === "Pet Owner";
-              return isOutgoing ? { ...m, isRead: true } : m;
-            })
-          );
+              if (!isOutgoing || m.isRead) return m;
+              changed = true;
+              return { ...m, isRead: true };
+            });
+            return changed ? next : prev;
+          });
         }
       )
       .subscribe();
@@ -1769,32 +1785,41 @@ function mapDbMessage(m: any): ChatMessageItem {
       });
     });
 
-    const targetChatId = activeChatId || messages.find((m) => m.chatId)?.chatId;
+    const currentMessages = messagesRef.current;
+    const targetChatId = activeChatIdRef.current || currentMessages.find((m) => m.chatId)?.chatId;
     const isIncomingMsg = (m: ChatMessageItem) =>
       isStaffUser ? m.senderRole === "Pet Owner" : m.senderRole !== "Pet Owner";
-    const unreadDbIds = messages
+    const unreadDbIds = currentMessages
       .filter((m) => isIncomingMsg(m) && !m.isRead && m.id && !m.id.startsWith("msg-"))
       .map((m) => m.id);
 
     try {
+      let didUpdateDb = false;
+
       if (unreadDbIds.length > 0) {
-        await supabase
+        const { data, error } = await supabase
           .from("chat_messages")
           .update({ is_read: true })
-          .in("id", unreadDbIds);
+          .in("id", unreadDbIds)
+          .select("id");
+        if (!error && data?.length) didUpdateDb = true;
       }
+
       if (targetChatId) {
         const query = supabase
           .from("chat_messages")
           .update({ is_read: true })
           .eq("chat_id", targetChatId);
 
-        if (isStaffUser) {
-          await query.eq("sender_role", "Pet Owner");
-        } else {
-          await query.neq("sender_role", "Pet Owner");
-        }
+        const { data, error } = isStaffUser
+          ? await query.eq("sender_role", "Pet Owner").select("id")
+          : await query.neq("sender_role", "Pet Owner").select("id");
+        if (!error && data?.length) didUpdateDb = true;
+      }
 
+      // Only broadcast when something actually changed. Broadcasting on every
+      // call creates a loop: broadcast -> setMessages -> new callback -> effect -> broadcast.
+      if (didUpdateDb && targetChatId) {
         channelRef.current?.send({
           type: "broadcast",
           event: "messages_read",
@@ -1804,7 +1829,7 @@ function mapDbMessage(m: any): ChatMessageItem {
     } catch {
       // ignore
     }
-  }, [activeChatId, messages, supabase, user?.id, isStaffUser]);
+  }, [supabase, user?.id, isStaffUser]);
 
   // When messenger opens, automatically mark all messages as read
   useEffect(() => {

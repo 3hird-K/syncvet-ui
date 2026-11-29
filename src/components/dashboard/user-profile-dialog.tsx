@@ -115,6 +115,17 @@ function formatDate(dateString: string | null | undefined) {
   }
 }
 
+// Emergency contact details are saved in Clerk unsafeMetadata and synced into
+// public.users.raw_user_meta_data during onboarding.
+function getMetadataString(
+  meta: SupabaseUser["raw_user_meta_data"],
+  key: string
+): string {
+  if (!meta || typeof meta !== "object" || Array.isArray(meta)) return "";
+  const value = (meta as Record<string, unknown>)[key];
+  return typeof value === "string" ? value.trim() : "";
+}
+
 export function UserProfileDialog({
   user,
   open,
@@ -568,6 +579,18 @@ export function UserProfileDialog({
 
   const normalizedRole = normalizeSyncVetRole(currentUser.role);
   const initials = getInitials(currentUser.full_name, currentUser.email);
+  const emergencyContactName = getMetadataString(
+    currentUser.raw_user_meta_data,
+    "emergencyContactName"
+  );
+  const emergencyContactPhone = getMetadataString(
+    currentUser.raw_user_meta_data,
+    "emergencyContactPhone"
+  );
+  const emergencyContactRelation = getMetadataString(
+    currentUser.raw_user_meta_data,
+    "emergencyContactRelation"
+  );
 
   return (
     <>
@@ -988,6 +1011,34 @@ export function UserProfileDialog({
                             {currentUser.phone_number || "Not provided"}
                           </span>
                         </div>
+
+                        {normalizedRole === "Pet Owner" && (
+                          <div className="p-2.5 rounded-xl bg-muted/40 border border-border/40 col-span-2 sm:col-span-3">
+                            <span className="text-[10px] text-muted-foreground block">
+                              Emergency Contact
+                            </span>
+                            <span className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 font-semibold text-foreground">
+                              <ShieldCheck className="size-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                              <span>{emergencyContactName || "Not provided"}</span>
+                              {emergencyContactRelation && (
+                                <Badge
+                                  variant="outline"
+                                  className="px-1.5 py-0 text-[9px] font-bold text-muted-foreground border-border/60 bg-background/60"
+                                >
+                                  {emergencyContactRelation}
+                                </Badge>
+                              )}
+                              {emergencyContactPhone && (
+                                <a
+                                  href={`tel:${emergencyContactPhone}`}
+                                  className="font-mono text-[10.5px] font-medium text-muted-foreground hover:text-primary hover:underline"
+                                >
+                                  {emergencyContactPhone}
+                                </a>
+                              )}
+                            </span>
+                          </div>
+                        )}
 
                         <div className="p-2.5 rounded-xl bg-muted/40 border border-border/40 col-span-2">
                           <span className="text-[10px] text-muted-foreground block">Barangay / Residence</span>

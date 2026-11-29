@@ -989,7 +989,7 @@ function MessagesContent() {
         broadcastMessageRead(activeChatId);
         refetchThreads();
       });
-  }, [activeChatId, user?.id, supabase, refetchThreads, messages.length, broadcastMessageRead, markAllAsRead]);
+  }, [activeChatId, user?.id, supabase, refetchThreads, broadcastMessageRead, markAllAsRead]);
 
   // Query logged-in user's chats for citizen view
   const { data: myCitizenChats = [], refetch: refetchCitizenChats } = useQuery<any[]>({
