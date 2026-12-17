@@ -58,6 +58,130 @@ print("=" * 65)
 
 
 # ---------------------------------------------------------------------------
+# Env + Supabase REST helpers (stdlib-only)
+# ---------------------------------------------------------------------------
+
+def _load_env_file(path: str):
+    if not os.path.exists(path):
+        return
+    try:
+        for raw in open(path, "r", encoding="utf-8"):
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            k = k.strip()
+            v = v.strip().strip('"').strip("'")
+            if k and k not in os.environ:
+                os.environ[k] = v
+    except Exception:
+        pass
+
+
+def _load_env():
+    for p in [".env.local", ".env"]:
+        _load_env_file(p)
+
+
+def _is_rabies_vaccine(name: str) -> bool:
+    n = (name or "").lower()
+    if not n:
+        return False
+    if "rabies" in n or "rabisin" in n or "defensor" in n:
+        return True
+    return False
+
+
+def _normalize_barangay_name(raw: str, known_barangays: set[str]) -> str:
+    s = " ".join(str(raw or "").replace("\u00a0", " ").split()).strip()
+    if not s:
+        return ""
+    low = s.lower()
+    for kb in known_barangays:
+        if low == kb.lower():
+            return kb
+    for kb in sorted(known_barangays, key=len, reverse=True):
+        if kb.lower() in low:
+            return kb
+    parts = [p.strip() for p in s.split(",") if p.strip()]
+    noise = {"cagayan de oro city", "misamis oriental", "philippines", "lanao del norte", "iligan city"}
+    cleaned = [p for p in parts if p.lower() not in noise]
+    if cleaned:
+        for p in reversed(cleaned):
+            pl = p.lower()
+            if pl.startswith("zone ") or pl.startswith("purok ") or any(ch.isdigit() for ch in pl[:3]):
+                continue
+            for kb in known_barangays:
+                if pl == kb.lower() or kb.lower() in pl or pl in kb.lower():
+                    return kb
+        for p in reversed(cleaned):
+            if not any(x in p.lower() for x in ["st", "street", "ave", "road", "subdivision", "phase", "block", "lot", "purok", "zone "]):
+                return p
+        return cleaned[-1]
+    return s
+
+
+def fetch_recent_rabies_transactions_from_supabase(known_barangays: set[str], after_year: int, after_month: int):
+    # Fetch rabies vaccination transactions from Supabase for months after the Excel cutoff.
+    _load_env()
+    url = os.environ.get("NEXT_PUBLIC_SUPABASE_URL") or os.environ.get("SUPABASE_URL")
+    key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY") or os.environ.get("NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY") or os.environ.get("SUPABASE_ANON_KEY")
+    if not url or not key:
+        return [], {"source": None, "fetched": 0, "used": 0, "skipped_non_rabies": 0, "skipped_invalid": 0, "skipped_before_cutoff": 0, "note": "Supabase env not configured; using Excel only."}
+
+    endpoint = url.rstrip("/") + "/rest/v1/vaccination_records?select=administered_date,vaccine_name,barangay&limit=5000&order=administered_date.desc"
+    try:
+        import urllib.request
+        req = urllib.request.Request(endpoint, headers={"apikey": key, "Authorization": f"Bearer {key}"})
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except Exception as e:
+        return [], {"source": endpoint, "fetched": 0, "used": 0, "skipped_non_rabies": 0, "skipped_invalid": 0, "skipped_before_cutoff": 0, "note": f"Supabase fetch failed ({e}); using Excel only."}
+
+    rows = []
+    fetched = len(data) if isinstance(data, list) else 0
+    skipped_non_rabies = 0
+    skipped_invalid = 0
+    skipped_before_cutoff = 0
+    used = 0
+    agg = defaultdict(int)
+    for rec in (data if isinstance(data, list) else []):
+        vname = str(rec.get("vaccine_name") or "")
+        if not _is_rabies_vaccine(vname):
+            skipped_non_rabies += 1
+            continue
+        dt_raw = str(rec.get("administered_date") or "")[:10]
+        try:
+            dt = datetime.strptime(dt_raw, "%Y-%m-%d").date()
+        except Exception:
+            skipped_invalid += 1
+            continue
+        if (dt.year, dt.month) <= (after_year, after_month):
+            skipped_before_cutoff += 1
+            continue
+        b = _normalize_barangay_name(rec.get("barangay"), known_barangays)
+        if not b:
+            skipped_invalid += 1
+            continue
+        agg[(b, dt.year, dt.month)] += 1
+        used += 1
+
+    for (barangay, year, month), count in agg.items():
+        rows.append({"barangay": barangay, "year": year, "month": month, "month_name": MONTH_NAMES[month-1], "vaccinations": int(count), "source": "supabase_transaction"})
+    meta = {
+        "source": "Supabase public.vaccination_records (live recent transactions, rabies vaccines only)",
+        "fetched": fetched,
+        "used": used,
+        "skipped_non_rabies": skipped_non_rabies,
+        "skipped_invalid": skipped_invalid,
+        "skipped_before_cutoff": skipped_before_cutoff,
+        "months_added": sorted({f"{r['year']}-{r['month']:02d}" for r in rows}),
+        "note": "Recent transactions after Excel cutoff merged as real data." if used else "No recent rabies transactions after Excel cutoff.",
+    }
+    return rows, meta
+
+
+# ---------------------------------------------------------------------------
 # Excel (xlsx) reader - stdlib only
 # ---------------------------------------------------------------------------
 
@@ -591,7 +715,49 @@ def main():
     print(f"[+] Barangays: {dataset_meta['barangay_count']} (2026 missing: {len(dataset_meta['missing_barangays_in_2026'])})")
     print(f"[+] Total vaccinations: {sum(r['vaccinations'] for r in barangay_rows):,}")
 
-    evaluation = evaluate_models(series)
+    # Merge recent live transactions from Supabase (months after Excel cutoff)
+    series_excel = list(series)
+    last = sorted(series, key=lambda r: (r['year'], r['month']))[-1]
+    known_barangays = set(dataset_meta.get('barangays') or [])
+    recent_rows, recent_meta = fetch_recent_rabies_transactions_from_supabase(known_barangays, last['year'], last['month'])
+    dataset_meta['live_transactions'] = recent_meta
+    if recent_rows:
+        print(f"[+] Merged recent Supabase transactions: {recent_meta.get('used',0)} records across months {recent_meta.get('months_added',[])}")
+        barangay_rows.extend(recent_rows)
+        # rebuild series with merged rows
+        monthly_city = defaultdict(int)
+        monthly_barangay_counts = defaultdict(int)
+        for r in barangay_rows:
+            key = (r['year'], r['month'])
+            monthly_city[key] += int(r['vaccinations'])
+            monthly_barangay_counts[key] += 1
+        series = []
+        for (year, month), total in monthly_city.items():
+            series.append({
+                'year': year, 'month': month,
+                'label': f"{MONTH_NAMES[month-1].title()} {year}",
+                'key': f"{year}-{month:02d}",
+                'vaccinations': int(total),
+                'barangay_records': monthly_barangay_counts[(year, month)],
+            })
+        series.sort(key=lambda r: (r['year'], r['month']))
+        # update meta
+        dataset_meta['period_end'] = series[-1]['key'] + '-01' if series else dataset_meta.get('period_end')
+        dataset_meta['retained_record_count'] = len(barangay_rows)
+        dataset_meta['raw_record_count'] = dataset_meta.get('raw_record_count', 0) + recent_meta.get('fetched', 0)
+        dataset_meta['notes'] = (dataset_meta.get('notes') or []) + [
+            f"Live Supabase rabies vaccination transactions after {last['key']} were merged automatically ({recent_meta.get('used',0)} records; months: {', '.join(recent_meta.get('months_added',[])) or 'none'})."
+        ]
+        dataset_meta['cleaning_paragraph'] = (dataset_meta.get('cleaning_paragraph','') + ' ' +
+            f"Recent live Supabase rabies vaccination transactions after {last['key']} were merged ({recent_meta.get('used',0)} records; months: {', '.join(recent_meta.get('months_added',[])) or 'none'}), so forecasts continue with new transactions.").strip()
+        # refresh known barangays with any new ones from live data
+        dataset_meta['barangays'] = sorted(set(dataset_meta.get('barangays') or []) | {r['barangay'] for r in recent_rows})
+        dataset_meta['barangay_count'] = len(dataset_meta['barangays'])
+        print(f"[+] Series after merge: {len(series)} months ({series[0]['key']} to {series[-1]['key']})")
+    else:
+        print(f"[*] No recent Supabase transactions merged ({recent_meta.get('note')})")
+
+    evaluation = evaluate_models(series_excel)  # evaluate on stable Excel baseline; merged live data used for forecasting
     print("\n--- Table 4.4: Forecast Accuracy (real data, citywide aggregate) ---")
     for row in evaluation["model_comparison"]:
         if row["mae"] is None:
