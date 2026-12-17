@@ -14,14 +14,13 @@ import {
   Stethoscope,
   Plus,
   BadgeCheck,
-  Download,
+  BarChart3,
 } from "lucide-react";
-import { toast } from "sonner";
 import { PageHeader } from "@/components/dashboard/page-header";
 import { PageMetricCards, type PageMetric } from "@/components/dashboard/page-metric-cards";
 import { TablePagination } from "@/components/dashboard/table-pagination";
 import { TableColumnFilter } from "@/components/dashboard/table-column-filter";
-import { ExportTableDialog } from "@/components/dashboard/export-table-dialog";
+import { TableReportDialog } from "@/components/dashboard/table-report-dialog";
 import { useQuery } from "@tanstack/react-query";
 import { getPublicSupabaseClient } from "@/lib/supabase/client";
 import { type SupabaseUser } from "@/data/syncvet-users";
@@ -82,59 +81,7 @@ export default function OwnersPage() {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
 
-  const handleExportCsv = (filteredData: OwnerProfile[], summary: string) => {
-    if (filteredData.length === 0) {
-      toast.error("No pet owner records match the selected filter criteria.");
-      return;
-    }
 
-    const headers = [
-      "Owner ID",
-      "Full Legal Name",
-      "Contact Number",
-      "Barangay",
-      "Address",
-      "Residency Verified",
-      "Registration Date",
-      "Animals Registered",
-    ];
-
-    const escapeCsv = (val: any) => {
-      if (val === null || val === undefined) return "";
-      const str = String(val).replace(/"/g, '""');
-      return `"${str}"`;
-    };
-
-    const csvRows = [
-      headers.join(","),
-      ...filteredData.map((o) =>
-        [
-          escapeCsv(o.id),
-          escapeCsv(o.name),
-          escapeCsv(o.contact),
-          escapeCsv(o.barangay),
-          escapeCsv(o.address),
-          escapeCsv(o.residencyVerified ? "Verified" : "Unverified"),
-          escapeCsv(o.registeredDate),
-          escapeCsv(o.animals.map((a) => `${a.name} (${a.species})`).join("; ")),
-        ].join(",")
-      ),
-    ].join("\n");
-
-    const blob = new Blob([csvRows], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.setAttribute("download", `CVO-Owner-Registry-${new Date().toISOString().split("T")[0]}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-
-    toast.success("Owner Registry Exported", {
-      description: `Exported ${filteredData.length} owner profiles (${summary}).`,
-    });
-  };
 
   const columns = [
     { id: "id", label: "Owner ID", required: true },
@@ -300,7 +247,7 @@ export default function OwnersPage() {
       <PageHeader
         supertitle="Citizen & Animal Services"
         title="Owner Registry"
-        subtitle={<>Official directory of registered pet owners and livestock holders in Cagayan de Oro City with <span className="text-foreground">LGU residency verification</span> and multi-animal portfolio management.</>}
+        subtitle={<>Official directory of registered dog and cat owners in Cagayan de Oro City with <span className="text-foreground">LGU residency verification</span> and multi-pet portfolio management.</>}
         actions={
           <div className="flex items-center gap-2">
             <Button
@@ -310,7 +257,7 @@ export default function OwnersPage() {
               className="gap-2 text-xs cursor-pointer shadow-xs"
               onClick={() => setExportDialogOpen(true)}
             >
-              <Download className="size-3.5" /> Export CSV
+              <BarChart3 className="size-3.5" /> Generate Report
             </Button>
             <Link href="/pet-registry">
               <Button size="sm" className="gap-1.5 text-xs">
@@ -586,13 +533,31 @@ export default function OwnersPage() {
         </SheetContent>
       </Sheet>
 
-      <ExportTableDialog
+      <TableReportDialog
         open={exportDialogOpen}
         onOpenChange={setExportDialogOpen}
-        title="Export Pet Owner Registry"
-        description="Filter pet owner directory by date registered or residency status before exporting to CSV."
+        title="Owner Registry Report"
+        description="Generate a printable directory of registered pet owners in Cagayan de Oro City. Filter by registration date or residency status."
         data={allOwners}
         dateExtractor={(o) => o.registeredDate}
+        filenamePrefix="cvo-owner-registry-report"
+        groupBy={{ label: "Barangay", getKey: (o) => o.barangay || "Unspecified" }}
+        columns={[
+          { header: "Owner ID", getValue: (o) => o.id },
+          { header: "Full Legal Name", getValue: (o) => o.name },
+          { header: "Contact Number", getValue: (o) => o.contact || "—" },
+          { header: "Barangay", getValue: (o) => o.barangay },
+          { header: "Address", getValue: (o) => o.address || "—" },
+          { header: "Residency", getValue: (o) => (o.residencyVerified ? "Verified" : "Pending Verification") },
+          { header: "Registered Date", getValue: (o) => o.registeredDate },
+          { header: "Animals Registered", getValue: (o) => o.animals.map((a) => `${a.name} (${a.species})`).join("; ") || "None" },
+        ]}
+        summaryCards={[
+          { label: "Residency Verified", getValue: (rows) => rows.filter((o) => o.residencyVerified).length },
+          { label: "With Contact", getValue: (rows) => rows.filter((o) => o.contact && o.contact !== "Not provided").length },
+          { label: "Barangays Covered", getValue: (rows) => new Set(rows.map((o) => o.barangay).filter(Boolean)).size },
+          { label: "Animals Registered", getValue: (rows) => rows.reduce((sum, o) => sum + o.animals.length, 0) },
+        ]}
         customFilters={[
           {
             id: "residency",
@@ -604,7 +569,6 @@ export default function OwnersPage() {
             predicate: (o, val) => (val === "verified" ? o.residencyVerified : !o.residencyVerified),
           },
         ]}
-        onExport={handleExportCsv}
       />
     </div>
   );

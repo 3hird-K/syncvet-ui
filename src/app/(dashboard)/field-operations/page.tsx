@@ -25,10 +25,10 @@ import {
   Lock,
   QrCode,
   AlertTriangle,
-  Download,
+  BarChart3,
 } from "lucide-react";
 import { TableColumnFilter } from "@/components/dashboard/table-column-filter";
-import { ExportTableDialog } from "@/components/dashboard/export-table-dialog";
+import { TableReportDialog } from "@/components/dashboard/table-report-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -260,64 +260,6 @@ export default function FieldOperationsPage() {
 
   const [exportDialogOpen, setExportDialogOpen] = useState(false);
 
-  const handleExportCsv = (filteredData: CVOFieldOperation[], summary: string) => {
-    if (filteredData.length === 0) {
-      toast.error("No field operations match the selected filter criteria.");
-      return;
-    }
-
-    const headers = [
-      "Operation ID",
-      "Target Barangay",
-      "Venue / Site",
-      "Date",
-      "Time Window",
-      "Operation Type",
-      "Assigned Lead / Team",
-      "Target Slots",
-      "Registered Attendees",
-      "Status",
-    ];
-
-    const escapeCsv = (val: any) => {
-      if (val === null || val === undefined) return "";
-      const str = String(val).replace(/"/g, '""');
-      return `"${str}"`;
-    };
-
-    const csvRows = [
-      headers.join(","),
-      ...filteredData.map((op) =>
-        [
-          escapeCsv(op.opId),
-          escapeCsv(op.barangay),
-          escapeCsv(op.venue),
-          escapeCsv(op.date),
-          escapeCsv(op.timeWindow ?? ""),
-          escapeCsv(op.type),
-          escapeCsv(op.lead),
-          escapeCsv(op.petsTarget),
-          escapeCsv(op.petsVaccinated ?? 0),
-          escapeCsv(op.status),
-        ].join(",")
-      ),
-    ].join("\n");
-
-    const blob = new Blob([csvRows], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.setAttribute("download", `CVO-Field-Operations-${new Date().toISOString().split("T")[0]}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-
-    toast.success("Field Operations Exported", {
-      description: `Exported ${filteredData.length} outreach deployments (${summary}).`,
-    });
-  };
-
   const handleDelete = (op: CVOFieldOperation) => {
     setOpToDelete(op);
   };
@@ -357,7 +299,7 @@ export default function FieldOperationsPage() {
               className="gap-2 text-xs cursor-pointer shadow-xs"
               onClick={() => setExportDialogOpen(true)}
             >
-              <Download className="size-3.5" /> Export CSV
+              <BarChart3 className="size-3.5" /> Generate Report
             </Button>
             <ScheduleDriveDialog />
           </div>
@@ -1081,14 +1023,15 @@ export default function FieldOperationsPage() {
         </DialogContent>
       </Dialog>
 
-      {/* Export Table Dialog */}
-      <ExportTableDialog
+      {/* Field Operations Report Dialog */}
+      <TableReportDialog
         open={exportDialogOpen}
         onOpenChange={setExportDialogOpen}
-        title="Export Barangay Field Operations"
-        description="Filter outreach deployments by date, barangay, or status before exporting to CSV."
+        title="Barangay Field Operations Report"
+        description="Filter outreach deployments by date or status, then print or download a summary report."
         data={fieldOperations}
         dateExtractor={(op) => op.date}
+        filenamePrefix="CVO-Field-Operations-Report"
         customFilters={[
           {
             id: "status",
@@ -1102,7 +1045,25 @@ export default function FieldOperationsPage() {
             predicate: (op, val) => op.status === val,
           },
         ]}
-        onExport={handleExportCsv}
+        groupBy={{ label: "Barangay", getKey: (op) => op.barangay }}
+        columns={[
+          { header: "Op ID", getValue: (op) => op.opId },
+          { header: "Date", getValue: (op) => op.date },
+          { header: "Time Window", getValue: (op) => op.timeWindow || "" },
+          { header: "Barangay", getValue: (op) => op.barangay },
+          { header: "Venue", getValue: (op) => op.venue || "" },
+          { header: "Operation Type", getValue: (op) => op.type },
+          { header: "Lead / Team", getValue: (op) => op.lead },
+          { header: "Target Slots", getValue: (op) => op.petsTarget },
+          { header: "Registered", getValue: (op) => op.petsVaccinated ?? 0 },
+          { header: "Status", getValue: (op) => op.status },
+        ]}
+        summaryCards={[
+          { label: "Scheduled", getValue: (rows) => rows.filter((op) => op.status === "scheduled").length },
+          { label: "In Progress", getValue: (rows) => rows.filter((op) => op.status === "in-progress").length },
+          { label: "Completed", getValue: (rows) => rows.filter((op) => op.status === "completed").length },
+          { label: "Total Target Slots", getValue: (rows) => rows.reduce((sum, op) => sum + (op.petsTarget || 0), 0) },
+        ]}
       />
     </div>
   );

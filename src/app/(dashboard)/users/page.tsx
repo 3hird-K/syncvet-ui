@@ -8,7 +8,7 @@ import {
   Stethoscope,
   Syringe,
   RefreshCw,
-  Download,
+  BarChart3,
   ShieldCheck,
   PawPrint,
   Users as UsersIcon,
@@ -20,7 +20,7 @@ import { useUser } from "@clerk/nextjs";
 import { UsersDirectoryTable } from "./users-directory-table";
 import { PageHeader } from "@/components/dashboard/page-header";
 import { PageMetricCards, type PageMetric } from "@/components/dashboard/page-metric-cards";
-import { ExportTableDialog } from "@/components/dashboard/export-table-dialog";
+import { TableReportDialog } from "@/components/dashboard/table-report-dialog";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -125,65 +125,7 @@ export default function UsersPage() {
 
   const stats = useMemo(() => syncVetUserStats(users), [users]);
 
-  // Export Users to CSV Handler
-  const handleExportCSV = (exportList: SupabaseUser[], filterSummary?: string) => {
-    if (exportList.length === 0) {
-      toast.error("No user records found to export with selected filters.");
-      return;
-    }
-
-    const headers = [
-      "User ID",
-      "Full Name",
-      "First Name",
-      "Last Name",
-      "Email",
-      "Role",
-      "Contact Number",
-      "Address",
-      "Joined Date",
-    ];
-
-    const escapeCSV = (val: string | null | undefined) => {
-      if (val === null || val === undefined) return '""';
-      const str = String(val).replace(/"/g, '""');
-      return `"${str}"`;
-    };
-
-    const rows = exportList.map((u) => [
-      escapeCSV(u.id),
-      escapeCSV(u.full_name || "SyncVet User"),
-      escapeCSV(u.first_name || ""),
-      escapeCSV(u.last_name || ""),
-      escapeCSV(u.email),
-      escapeCSV(normalizeSyncVetRole(u.role)),
-      escapeCSV(u.phone_number || ""),
-      escapeCSV(u.address || ""),
-      escapeCSV(
-        u.created_at
-          ? new Date(u.created_at).toLocaleDateString("en-US", {
-              month: "short",
-              day: "numeric",
-              year: "numeric",
-            })
-          : ""
-      ),
-    ]);
-
-    const csvString = [headers.join(","), ...rows.map((r) => r.join(","))].join("\r\n");
-    const blob = new Blob([csvString], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    const dateStr = new Date().toISOString().slice(0, 10);
-    link.setAttribute("href", url);
-    link.setAttribute("download", `syncvet-users-${dateStr}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-
-    toast.success(`Exported ${exportList.length} user records to CSV${filterSummary ? ` (${filterSummary})` : ""}`);
-  };
+  // (report dialog handles export/print)
 
   const metrics: PageMetric[] = [
     {
@@ -287,15 +229,15 @@ export default function UsersPage() {
         }
         actions={
           <div className="flex items-center gap-2">
-            {/* Export Dropdown */}
+            {/* Generate Report */}
             <Button
               variant="outline"
               size="sm"
               onClick={() => setExportDialogOpen(true)}
               className="h-8 gap-1.5 text-xs rounded-lg shadow-sm font-semibold border-border/60 hover:bg-muted/60 cursor-pointer"
             >
-              <Download className="size-3.5 text-primary" />
-              Export CSV
+              <BarChart3 className="size-3.5 text-primary" />
+              Generate Report
             </Button>
 
             {/* Refresh Action */}
@@ -331,32 +273,43 @@ export default function UsersPage() {
         }}
       />
 
-      {/* ── Pre-Export Filter Dialog ── */}
-      <ExportTableDialog
+      {/* ── Users Report Dialog ── */}
+      <TableReportDialog
         open={exportDialogOpen}
         onOpenChange={setExportDialogOpen}
-        title="Export Users Directory"
-        description="Filter users by registration date (day, month, year, or range) and assigned role before exporting to CSV."
+        title="User Directory Report"
+        description="Filter users by registration date or role, then print or download a summary report."
         data={users}
         dateExtractor={(u) => u.created_at}
+        filenamePrefix="CVO-Users-Directory-Report"
         customFilters={[
           {
             id: "role",
             label: "User Role",
             placeholder: "All Roles",
             options: [
-              { label: "All Roles", value: "ALL" },
               { label: "Administrators", value: "Administrator" },
               { label: "Veterinarians", value: "Veterinarian" },
               { label: "Pet Owners", value: "Pet Owner" },
             ],
-            predicate: (u, val) => {
-              if (val === "ALL") return true;
-              return normalizeSyncVetRole(u.role) === val;
-            },
+            predicate: (u, val) => normalizeSyncVetRole(u.role) === val,
           },
         ]}
-        onExport={handleExportCSV}
+        columns={[
+          { header: "Full Name", getValue: (u) => u.full_name || "SyncVet User" },
+          { header: "Email", getValue: (u) => u.email },
+          { header: "Role", getValue: (u) => normalizeSyncVetRole(u.role) },
+          { header: "Contact Number", getValue: (u) => u.phone_number || "" },
+          { header: "Address", getValue: (u) => u.address || "" },
+          { header: "Joined Date", getValue: (u) => u.created_at ? new Date(u.created_at).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : "" },
+          { header: "User ID", getValue: (u) => u.id },
+        ]}
+        summaryCards={[
+          { label: "Administrators", getValue: (rows) => rows.filter((u) => normalizeSyncVetRole(u.role) === "Administrator").length },
+          { label: "Veterinarians", getValue: (rows) => rows.filter((u) => normalizeSyncVetRole(u.role) === "Veterinarian").length },
+          { label: "Pet Owners", getValue: (rows) => rows.filter((u) => normalizeSyncVetRole(u.role) === "Pet Owner").length },
+          { label: "With Contact Info", getValue: (rows) => rows.filter((u) => !!(u.phone_number && String(u.phone_number).trim())).length },
+        ]}
       />
     </div>
   );

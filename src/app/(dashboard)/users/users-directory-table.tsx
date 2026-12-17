@@ -14,7 +14,6 @@ import {
   Phone,
   Calendar,
   Lock,
-  Download,
   AlertCircle,
   CheckCircle2,
   FileText,
@@ -33,7 +32,6 @@ import {
   Save,
 } from "lucide-react";
 import { TableColumnFilter } from "@/components/dashboard/table-column-filter";
-import { ExportTableDialog } from "@/components/dashboard/export-table-dialog";
 import { UserProfileDialog } from "@/components/dashboard/user-profile-dialog";
 import { PetAvatar } from "@/components/dashboard/pet-avatar";
 import { toast } from "sonner";
@@ -268,57 +266,6 @@ export function UsersDirectoryTable({
       toast.error("Failed to copy ID");
     }
   }, []);
-
-  // Export CSV Handler
-  const handleExportCSV = (exportList: SupabaseUser[], filterSummary?: string) => {
-    if (exportList.length === 0) {
-      toast.error("No users to export in current selection.");
-      return;
-    }
-
-    const headers = [
-      "User ID",
-      "Full Name",
-      "First Name",
-      "Last Name",
-      "Email",
-      "Role",
-      "Contact Number",
-      "Address",
-      "Joined Date",
-    ];
-
-    const escapeCSV = (val: string | null | undefined) => {
-      if (val === null || val === undefined) return '""';
-      const str = String(val).replace(/"/g, '""');
-      return `"${str}"`;
-    };
-
-    const rows = exportList.map((u) => [
-      escapeCSV(u.id),
-      escapeCSV(u.full_name || "SyncVet User"),
-      escapeCSV(u.first_name || ""),
-      escapeCSV(u.last_name || ""),
-      escapeCSV(u.email),
-      escapeCSV(normalizeSyncVetRole(u.role)),
-      escapeCSV(u.phone_number || ""),
-      escapeCSV(u.address || ""),
-      escapeCSV(formatDate(u.created_at)),
-    ]);
-
-    const csvString = [headers.join(","), ...rows.map((r) => r.join(","))].join("\r\n");
-    const blob = new Blob([csvString], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.setAttribute("href", url);
-    link.setAttribute("download", `syncvet-users-${new Date().toISOString().slice(0, 10)}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-
-    toast.success(`Exported ${exportList.length} users to CSV${filterSummary ? ` (${filterSummary})` : ""}`);
-  };
 
   const renderRoleBadge = (rawRole: string | null) => {
     const role = normalizeSyncVetRole(rawRole);
@@ -644,33 +591,7 @@ export function UsersDirectoryTable({
           }}
         />
 
-        {/* ── Pre-Export Filter Dialog ── */}
-        <ExportTableDialog
-          open={exportDialogOpen}
-          onOpenChange={setExportDialogOpen}
-          title="Export Users Directory"
-          description="Filter users by registration date (day, month, year, or range) and assigned role before exporting to CSV."
-          data={users}
-          dateExtractor={(u) => u.created_at}
-          customFilters={[
-            {
-              id: "role",
-              label: "User Role",
-              placeholder: "All Roles",
-              options: [
-                { label: "All Roles", value: "ALL" },
-                { label: "Administrators", value: "Administrator" },
-                { label: "Veterinarians", value: "Veterinarian" },
-                { label: "Pet Owners", value: "Pet Owner" },
-              ],
-              predicate: (u, val) => {
-                if (val === "ALL") return true;
-                return normalizeSyncVetRole(u.role) === val;
-              },
-            },
-          ]}
-          onExport={handleExportCSV}
-        />
+
       </CardContent>
     </Card>
   );

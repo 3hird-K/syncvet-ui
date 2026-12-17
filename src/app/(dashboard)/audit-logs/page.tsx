@@ -7,7 +7,7 @@ import { useCVO } from "@/lib/cvo-context";
 import { PageHeader } from "@/components/dashboard/page-header";
 import { TablePagination } from "@/components/dashboard/table-pagination";
 import { TableColumnFilter } from "@/components/dashboard/table-column-filter";
-import { ExportTableDialog } from "@/components/dashboard/export-table-dialog";
+import { TableReportDialog } from "@/components/dashboard/table-report-dialog";
 import { Avatar, AvatarImage, AvatarFallback } from "@/components/ui/avatar";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -44,7 +44,7 @@ import {
 import {
   History,
   Search,
-  Download,
+  BarChart3,
   ShieldCheck,
   Stethoscope,
   FileCheck2,
@@ -55,7 +55,6 @@ import {
   Info,
 } from "lucide-react";
 import { format } from "date-fns";
-import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import type { CVOAuditLog } from "@/data/cvo-store";
 
@@ -170,39 +169,6 @@ export default function AuditLogsPage() {
 
   const [exportDialogOpen, setExportDialogOpen] = useState(false);
 
-  // Export CSV Handler
-  const handleExportCSV = (logsToExport: CVOAuditLog[], filterSummary?: string) => {
-    if (logsToExport.length === 0) {
-      toast.error("No logs to export matching current filters");
-      return;
-    }
-
-    const headers = ["Timestamp", "Date", "User", "Role", "Entity", "Action", "Details"];
-    const rows = logsToExport.map((log) => {
-      const dateStr = log.createdAt ? format(new Date(log.createdAt), "yyyy-MM-dd HH:mm:ss") : log.timestamp;
-      return [
-        `"${log.timestamp}"`,
-        `"${dateStr}"`,
-        `"${log.user.replace(/"/g, '""')}"`,
-        `"${log.role.replace(/"/g, '""')}"`,
-        `"${log.entity.replace(/"/g, '""')}"`,
-        `"${log.action.replace(/"/g, '""')}"`,
-        `"${log.details.replace(/"/g, '""')}"`,
-      ].join(",");
-    });
-
-    const csvContent = [headers.join(","), ...rows].join("\n");
-    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.setAttribute("href", url);
-    link.setAttribute("download", `syncvet-cvo-audit-logs-${format(new Date(), "yyyy-MM-dd")}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    toast.success(`Exported ${logsToExport.length} audit logs to CSV${filterSummary ? ` (${filterSummary})` : ""}`);
-  };
-
   const getEntityBadge = (entity: string) => {
     switch (entity) {
       case "Consultation":
@@ -288,8 +254,8 @@ export default function AuditLogsPage() {
             onClick={() => setExportDialogOpen(true)}
             className="h-8.5 text-xs font-semibold gap-1.5 border-border shadow-xs hover:bg-muted cursor-pointer"
           >
-            <Download className="size-3.5" />
-            <span>Export CSV</span>
+            <BarChart3 className="size-3.5" />
+            <span>Generate Report</span>
           </Button>
         }
       />
@@ -613,29 +579,30 @@ export default function AuditLogsPage() {
         </Dialog>
       )}
 
-      {/* ── Pre-Export Filter Dialog ── */}
-      <ExportTableDialog
+      {/* ── Audit Report Dialog ── */}
+      <TableReportDialog
         open={exportDialogOpen}
         onOpenChange={setExportDialogOpen}
-        title="Export Audit & Activity Logs"
-        description="Filter office audit records by day, month, year, date range, entity category, or staff role before exporting to CSV."
+        title="Office Activity & Audit Report"
+        description="Filter audit records by period, entity, or staff role, then print or download a summary report."
         data={auditLogs}
         dateExtractor={(log) => log.createdAt || log.timestamp}
+        filenamePrefix="CVO-Audit-Logs-Report"
         customFilters={[
           {
             id: "entity",
             label: "Entity Scope",
             placeholder: "All Entities",
             options: [
-              { label: "All Entities", value: "ALL" },
               { label: "Consultation", value: "Consultation" },
               { label: "Pet / Animal", value: "Pet" },
               { label: "Inventory / Vaccines", value: "Inventory" },
               { label: "Field Operations", value: "Operation" },
               { label: "System / Auth", value: "System" },
+              { label: "Certificate", value: "Certificate" },
+              { label: "Animal Control", value: "Animal Control" },
             ],
             predicate: (log, val) => {
-              if (val === "ALL") return true;
               if (val === "Pet") return log.entity === "Pet" || log.entity === "Animal";
               if (val === "Inventory") return log.entity === "Inventory" || log.entity === "Vaccination";
               return log.entity === val;
@@ -646,13 +613,11 @@ export default function AuditLogsPage() {
             label: "Actor Role",
             placeholder: "All Roles",
             options: [
-              { label: "All Roles", value: "ALL" },
               { label: "Admin", value: "Admin" },
               { label: "Veterinarian", value: "Veterinarian" },
               { label: "Pet Owner", value: "Pet Owner" },
             ],
             predicate: (log, val) => {
-              if (val === "ALL") return true;
               const r = (log.role || "").toLowerCase();
               if (val === "Admin") return r.includes("admin");
               if (val === "Veterinarian") return r.includes("vet");
@@ -661,7 +626,21 @@ export default function AuditLogsPage() {
             },
           },
         ]}
-        onExport={handleExportCSV}
+        columns={[
+          { header: "Timestamp", getValue: (log) => log.createdAt ? format(new Date(log.createdAt), "yyyy-MM-dd HH:mm:ss") : log.timestamp },
+          { header: "User", getValue: (log) => log.user },
+          { header: "Role", getValue: (log) => log.role },
+          { header: "Entity", getValue: (log) => log.entity },
+          { header: "Action", getValue: (log) => log.action },
+          { header: "Details", getValue: (log) => log.details },
+          { header: "Record ID", getValue: (log) => log.recordId },
+        ]}
+        summaryCards={[
+          { label: "Admin Actions", getValue: (rows) => rows.filter((l) => (l.role || "").toLowerCase().includes("admin")).length },
+          { label: "Veterinarian Actions", getValue: (rows) => rows.filter((l) => (l.role || "").toLowerCase().includes("vet")).length },
+          { label: "Pet Owner Actions", getValue: (rows) => rows.filter((l) => { const r = (l.role || "").toLowerCase(); return r.includes("owner") || r.includes("citizen") || r.includes("pet"); }).length },
+          { label: "Unique Staff/Users", getValue: (rows) => new Set(rows.map((l) => l.user)).size },
+        ]}
       />
     </div>
   );

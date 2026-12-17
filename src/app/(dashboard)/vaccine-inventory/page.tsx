@@ -13,10 +13,10 @@ import {
   Trash2,
   Loader2,
   PackageCheck,
-  Download,
+  BarChart3,
 } from "lucide-react";
 import { TableColumnFilter } from "@/components/dashboard/table-column-filter";
-import { ExportTableDialog } from "@/components/dashboard/export-table-dialog";
+import { TableReportDialog } from "@/components/dashboard/table-report-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -128,61 +128,7 @@ export default function VaccineInventoryPage() {
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [exportDialogOpen, setExportDialogOpen] = useState(false);
 
-  const handleExportCsv = (filteredData: CVOInventoryItem[], summary: string) => {
-    if (filteredData.length === 0) {
-      toast.error("No inventory batches match the selected filter criteria.");
-      return;
-    }
 
-    const headers = [
-      "Batch Number",
-      "Item / Vaccine Name",
-      "Category",
-      "Stock Level",
-      "Unit",
-      "Minimum Alert Level",
-      "Expiration Date",
-      "Storage Location",
-      "Manufacturer",
-    ];
-
-    const escapeCsv = (val: any) => {
-      if (val === null || val === undefined) return "";
-      const str = String(val).replace(/"/g, '""');
-      return `"${str}"`;
-    };
-
-    const csvRows = [
-      headers.join(","),
-      ...filteredData.map((item) =>
-        [
-          escapeCsv(item.batchNumber),
-          escapeCsv(item.name),
-          escapeCsv(item.category),
-          escapeCsv(item.stock),
-          escapeCsv(item.unit || "doses"),
-          escapeCsv(item.minimumStock),
-          escapeCsv(item.expirationDate),
-          escapeCsv(item.storageLocation),
-          escapeCsv(item.manufacturer),
-        ].join(",")
-      ),
-    ].join("\n");
-
-    const blob = new Blob([csvRows], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.setAttribute("download", `CVO-Inventory-Ledger-${format(new Date(), "yyyy-MM-dd")}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-
-    toast.success("Inventory Ledger Exported", {
-      description: `Exported ${filteredData.length} batches (${summary}).`,
-    });
-  };
 
   // Automatically populate and enter edit state whenever a row is clicked
   useEffect(() => {
@@ -431,7 +377,7 @@ export default function VaccineInventoryPage() {
               className="gap-2 text-xs cursor-pointer shadow-xs"
               onClick={() => setExportDialogOpen(true)}
             >
-              <Download className="size-3.5" /> Export CSV
+              <BarChart3 className="size-3.5" /> Generate Report
             </Button>
             <AddBatchDialog />
           </div>
@@ -913,13 +859,33 @@ export default function VaccineInventoryPage() {
         onDeleted={() => setSelectedBatch(null)}
       />
 
-      <ExportTableDialog
+      <TableReportDialog
         open={exportDialogOpen}
         onOpenChange={setExportDialogOpen}
-        title="Export Vaccine & Supply Inventory"
-        description="Filter cold-chain inventory items by expiration date, category, or stock level before exporting to CSV."
+        title="Vaccine & Supply Inventory Report"
+        description="Generate a printable inventory ledger for CVO cold-chain vaccines, medicines, and supplies. Filter by expiration date, category, or stock status."
         data={effectiveInventory}
         dateExtractor={(item) => item.expirationDate}
+        filenamePrefix="cvo-inventory-report"
+        columns={[
+          { header: "Batch / Lot No.", getValue: (i) => i.batchNumber },
+          { header: "Item / Vaccine", getValue: (i) => i.name },
+          { header: "Category", getValue: (i) => i.category || "—" },
+          { header: "Stock Level", getValue: (i) => i.stock },
+          { header: "Unit", getValue: (i) => i.unit || "doses" },
+          { header: "Minimum Alert", getValue: (i) => i.minimumStock },
+          { header: "Expiration Date", getValue: (i) => i.expirationDate || "—" },
+          { header: "Storage Location", getValue: (i) => i.storageLocation || "—" },
+          { header: "Manufacturer", getValue: (i) => i.manufacturer || "—" },
+          { header: "Stock Status", getValue: (i) => i.status || "—" },
+          { header: "Days to Expiry", getValue: (i) => i.daysToExpiry },
+        ]}
+        summaryCards={[
+          { label: "Total Stock", getValue: (rows) => rows.reduce((sum, i) => sum + (i.stock || 0), 0).toLocaleString() },
+          { label: "Low Stock", getValue: (rows) => rows.filter((i) => i.status === "low-stock" || (i.stock > 0 && i.stock <= i.minimumStock)).length },
+          { label: "Out of Stock", getValue: (rows) => rows.filter((i) => i.stock <= 0).length },
+          { label: "Expiring Soon", getValue: (rows) => rows.filter((i) => i.status === "expiring-soon" || (i.daysToExpiry > 0 && i.daysToExpiry <= 30)).length },
+        ]}
         customFilters={[
           {
             id: "category",
@@ -946,7 +912,6 @@ export default function VaccineInventoryPage() {
             predicate: (item, val) => item.status === val,
           },
         ]}
-        onExport={handleExportCsv}
       />
     </div>
   );

@@ -11,7 +11,6 @@ import {
   Search,
   Plus,
   Settings2,
-  Download,
   ShieldCheck,
   Stethoscope,
   FileCheck2,
@@ -39,6 +38,7 @@ import {
   AlertTriangle,
   AlertCircle,
   Check,
+  BarChart3,
 } from "lucide-react";
 import { PawIcon } from "@/components/icons/paw-icon";
 import { TableColumnFilter } from "@/components/dashboard/table-column-filter";
@@ -90,7 +90,7 @@ import { toast } from "sonner";
 import { PageHeader } from "@/components/dashboard/page-header";
 import { PageMetricCards, type PageMetric } from "@/components/dashboard/page-metric-cards";
 import { TablePagination } from "@/components/dashboard/table-pagination";
-import { ExportTableDialog } from "@/components/dashboard/export-table-dialog";
+import { TableReportDialog } from "@/components/dashboard/table-report-dialog";
 import { RegisterPetDialog } from "@/components/dashboard/register-pet-dialog";
 import { EditPetDialog } from "@/components/dashboard/edit-pet-dialog";
 import { DeletePetDialog } from "@/components/dashboard/delete-pet-dialog";
@@ -448,29 +448,7 @@ export default function PetRegistryPage() {
       .catch((e) => console.error(e));
   }, [selectedPet]);
 
-  const handleExport = (petsToExport: PetRecord[], filterSummary?: string) => {
-    if (petsToExport.length === 0) {
-      toast.error("No pet records match the selected export filter.");
-      return;
-    }
 
-    const content =
-      "Pet ID,Name,Species,Breed,Sex,Owner,Barangay,Vaccinated,Sterilized\n" +
-      petsToExport
-        .map(
-          (p: PetRecord) =>
-            `"${p.id}","${p.name}","${p.species}","${p.breed}","${p.sex}","${p.owner}","${p.barangay}","${p.vaccinated ? "Yes" : "No"}","${p.sterilized ? "Yes" : "No"}"`
-        )
-        .join("\n");
-    const blob = new Blob([content], { type: "text/csv;charset=utf-8;" });
-    const url = window.URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `cvo_animal_registry_${new Date().toISOString().split("T")[0]}.csv`;
-    a.click();
-    window.URL.revokeObjectURL(url);
-    toast.success(`Exported ${petsToExport.length} animal records to CSV${filterSummary ? ` (${filterSummary})` : ""}`);
-  };
 
   // Find linked consultations
   const petConsultations = useMemo(() => {
@@ -656,7 +634,7 @@ export default function PetRegistryPage() {
               className="gap-2 text-xs cursor-pointer shadow-xs"
               onClick={() => setExportDialogOpen(true)}
             >
-              <Download className="size-3.5" /> Export CSV
+              <BarChart3 className="size-3.5" /> Generate Report
             </Button>
             <RegisterPetDialog />
           </>
@@ -941,74 +919,81 @@ export default function PetRegistryPage() {
         }}
       />
 
-      {/* ── Pre-Export Filter Dialog ── */}
-      <ExportTableDialog
+      {/* ── Report Dialog ── */}
+      <TableReportDialog
         open={exportDialogOpen}
         onOpenChange={setExportDialogOpen}
-        title="Export Animal Registry"
-        description="Filter registered pets by day, month, year, date range, species, sex, or vaccination status before exporting to CSV."
+        title="Pet Registry Report"
+        description="Generate a printable summary of registered animals for Cagayan de Oro City. Filter by date, species, sex, vaccination, or sterilization status."
         data={userPets}
         dateExtractor={(p) => p.createdAt || p.lastVaccinationDate}
+        filenamePrefix="cvo-pet-registry-report"
+        groupBy={{ label: "Barangay", getKey: (p) => p.barangay || "Unspecified" }}
+        columns={[
+          { header: "Pet ID", getValue: (p) => p.id },
+          { header: "Name", getValue: (p) => p.name },
+          { header: "Species", getValue: (p) => p.species },
+          { header: "Breed", getValue: (p) => p.breed },
+          { header: "Sex", getValue: (p) => p.sex },
+          { header: "Age", getValue: (p) => p.age },
+          { header: "Owner", getValue: (p) => p.owner },
+          { header: "Barangay", getValue: (p) => p.barangay },
+          { header: "Vaccinated", getValue: (p) => (p.vaccinated ? "Yes" : "No") },
+          { header: "Sterilized", getValue: (p) => (p.sterilized ? (p.sex === "Female" ? "Spayed" : "Neutered") : "Intact") },
+          { header: "QR Passport", getValue: (p) => (p.qr ? "Yes" : "No") },
+          { header: "Last Vaccination", getValue: (p) => p.lastVaccinationDate || "—" },
+          { header: "Next Due", getValue: (p) => p.nextVaccinationDate || "—" },
+        ]}
+        summaryCards={[
+          { label: "Total Registered", getValue: (rows) => rows.length },
+          { label: "Dogs", getValue: (rows) => rows.filter((p) => p.species === "Dog").length },
+          { label: "Cats", getValue: (rows) => rows.filter((p) => p.species === "Cat").length },
+          { label: "Vaccinated", getValue: (rows) => rows.filter((p) => p.vaccinated).length },
+          { label: "Sterilized", getValue: (rows) => rows.filter((p) => p.sterilized).length },
+          { label: "With QR Passport", getValue: (rows) => rows.filter((p) => p.qr).length },
+        ]}
         customFilters={[
           {
             id: "species",
             label: "Species",
             placeholder: "All Species",
             options: [
-              { label: "All Species", value: "ALL" },
               { label: "Canine / Dog", value: "Dog" },
               { label: "Feline / Cat", value: "Cat" },
-              { label: "Livestock", value: "Livestock" },
             ],
-            predicate: (p, val) => {
-              if (val === "ALL") return true;
-              return p.species === val;
-            },
+            predicate: (p, val) => p.species === val,
           },
           {
             id: "sex",
             label: "Sex / Gender",
             placeholder: "All",
             options: [
-              { label: "All", value: "ALL" },
               { label: "Male", value: "Male" },
               { label: "Female", value: "Female" },
             ],
-            predicate: (p, val) => {
-              if (val === "ALL") return true;
-              return p.sex === val;
-            },
+            predicate: (p, val) => p.sex === val,
           },
           {
             id: "vaccinated",
             label: "Vaccination Status",
             placeholder: "All Records",
             options: [
-              { label: "All Records", value: "ALL" },
               { label: "Vaccinated Only", value: "VACCINATED" },
               { label: "Unvaccinated Only", value: "UNVACCINATED" },
             ],
-            predicate: (p, val) => {
-              if (val === "ALL") return true;
-              return val === "VACCINATED" ? p.vaccinated : !p.vaccinated;
-            },
+            predicate: (p, val) => (val === "VACCINATED" ? p.vaccinated : !p.vaccinated),
           },
           {
             id: "sterilized",
             label: "Sterilization (Spayed/Neutered)",
             placeholder: "All Records",
             options: [
-              { label: "All Records", value: "ALL" },
               { label: "Sterilized (Spayed / Neutered)", value: "STERILIZED" },
               { label: "Intact", value: "INTACT" },
             ],
-            predicate: (p, val) => {
-              if (val === "ALL") return true;
-              return val === "STERILIZED" ? p.sterilized : !p.sterilized;
-            },
+            predicate: (p, val) => (val === "STERILIZED" ? p.sterilized : !p.sterilized),
           },
         ]}
-        onExport={handleExport}
       />
     </div>
   );

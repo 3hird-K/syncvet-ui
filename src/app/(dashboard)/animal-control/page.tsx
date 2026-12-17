@@ -13,14 +13,14 @@ import {
   AlertTriangle,
   History,
   UserCheck,
-  Download,
+  BarChart3,
 } from "lucide-react";
 import { PageHeader } from "@/components/dashboard/page-header";
 import { PageMetricCards, type PageMetric } from "@/components/dashboard/page-metric-cards";
 import { TablePagination } from "@/components/dashboard/table-pagination";
 import { TableColumnFilter } from "@/components/dashboard/table-column-filter";
 import { NewAnimalControlDialog } from "@/components/dashboard/new-animal-control-dialog";
-import { ExportTableDialog } from "@/components/dashboard/export-table-dialog";
+import { TableReportDialog } from "@/components/dashboard/table-report-dialog";
 import { useCVO } from "@/lib/cvo-context";
 import { type CVOAnimalControlCase } from "@/data/cvo-store";
 import { Badge } from "@/components/ui/badge";
@@ -66,64 +66,6 @@ export default function AnimalControlPage() {
   const [exportDialogOpen, setExportDialogOpen] = useState(false);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
-
-  const handleExportCsv = (filteredData: CVOAnimalControlCase[], summary: string) => {
-    if (filteredData.length === 0) {
-      toast.error("No animal control cases match the selected filter criteria.");
-      return;
-    }
-
-    const headers = [
-      "Case ID",
-      "Intake Date",
-      "Barangay",
-      "Specific Location",
-      "Animal Description",
-      "Reason for Intake",
-      "Intake Officer",
-      "Holding Days Elapsed",
-      "Max Holding Days",
-      "Status",
-    ];
-
-    const escapeCsv = (val: any) => {
-      if (val === null || val === undefined) return "";
-      const str = String(val).replace(/"/g, '""');
-      return `"${str}"`;
-    };
-
-    const csvRows = [
-      headers.join(","),
-      ...filteredData.map((c) =>
-        [
-          escapeCsv(c.caseId),
-          escapeCsv(c.dateCaptured),
-          escapeCsv(c.barangay),
-          escapeCsv(c.specificLocation),
-          escapeCsv(c.animalDescription),
-          escapeCsv(c.reason),
-          escapeCsv(c.intakeOfficer),
-          escapeCsv(c.holdingDaysElapsed),
-          escapeCsv(c.maxHoldingDays),
-          escapeCsv(c.status),
-        ].join(",")
-      ),
-    ].join("\n");
-
-    const blob = new Blob([csvRows], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.setAttribute("download", `CVO-Animal-Control-Cases-${new Date().toISOString().split("T")[0]}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-
-    toast.success("Animal Control Cases Exported", {
-      description: `Exported ${filteredData.length} records (${summary}).`,
-    });
-  };
 
   const columns = [
     { id: "caseId", label: "Case ID", required: true },
@@ -268,7 +210,7 @@ export default function AnimalControlPage() {
               className="gap-2 text-xs cursor-pointer shadow-xs"
               onClick={() => setExportDialogOpen(true)}
             >
-              <Download className="size-3.5" /> Export CSV
+              <BarChart3 className="size-3.5" /> Generate Report
             </Button>
             <NewAnimalControlDialog />
           </div>
@@ -538,13 +480,14 @@ export default function AnimalControlPage() {
         </SheetContent>
       </Sheet>
 
-      <ExportTableDialog
+      <TableReportDialog
         open={exportDialogOpen}
         onOpenChange={setExportDialogOpen}
-        title="Export Animal Control & Impound Cases"
-        description="Filter intake cases by date, barangay, or status before exporting to CSV."
+        title="Animal Control & Impound Report"
+        description="Filter intake cases by date or status, then print or download a summary report."
         data={animalControlCases}
         dateExtractor={(c) => c.dateCaptured}
+        filenamePrefix="CVO-Animal-Control-Report"
         customFilters={[
           {
             id: "status",
@@ -554,11 +497,30 @@ export default function AnimalControlPage() {
               { label: "Claimed", value: "claimed" },
               { label: "Adopted", value: "adopted" },
               { label: "Released", value: "released" },
+              { label: "Closed", value: "closed" },
             ],
             predicate: (c, val) => c.status === val,
           },
         ]}
-        onExport={handleExportCsv}
+        groupBy={{ label: "Barangay", getKey: (c) => c.barangay }}
+        columns={[
+          { header: "Case ID", getValue: (c) => c.caseId },
+          { header: "Intake Date", getValue: (c) => c.dateCaptured },
+          { header: "Barangay", getValue: (c) => c.barangay },
+          { header: "Location", getValue: (c) => c.specificLocation },
+          { header: "Animal", getValue: (c) => `${c.species} - ${c.breedEstimate}` },
+          { header: "Description", getValue: (c) => c.animalDescription },
+          { header: "Reason", getValue: (c) => c.reason },
+          { header: "Intake Officer", getValue: (c) => c.intakeOfficer },
+          { header: "Holding", getValue: (c) => `Day ${c.holdingDaysElapsed} of ${c.maxHoldingDays}` },
+          { header: "Status", getValue: (c) => c.status },
+        ]}
+        summaryCards={[
+          { label: "Impounded", getValue: (rows) => rows.filter((c) => c.status === "impounded").length },
+          { label: "Claimed", getValue: (rows) => rows.filter((c) => c.status === "claimed").length },
+          { label: "Adopted", getValue: (rows) => rows.filter((c) => c.status === "adopted").length },
+          { label: "Bite Quarantine", getValue: (rows) => rows.filter((c) => c.status === "impounded" && c.reason.includes("Bite")).length },
+        ]}
       />
     </div>
   );

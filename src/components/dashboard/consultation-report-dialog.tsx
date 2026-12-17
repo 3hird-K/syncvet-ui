@@ -252,10 +252,9 @@ export function ConsultationReportDialog({ open, onOpenChange, data }: Consultat
     const vaccinations = filteredData.filter((r) => r.category === "vaccination").length;
     const surgeries = filteredData.filter((r) => r.category === "spay-neuter").length;
     const overdue = filteredData.filter((r) => r.isOverdue).length;
-    const dogs = filteredData.filter((r) => (r.species || "").toLowerCase() === "dog").length;
-    const cats = filteredData.filter((r) => (r.species || "").toLowerCase() === "cat").length;
-    const otherSpecies = total - dogs - cats;
-    return { total, completed, waiting, inProgress, consultations, vaccinations, surgeries, overdue, dogs, cats, otherSpecies };
+    const dogs = filteredData.filter((r) => /dog|canine/i.test(r.species || "")).length;
+    const cats = filteredData.filter((r) => /cat|feline/i.test(r.species || "")).length;
+    return { total, completed, waiting, inProgress, consultations, vaccinations, surgeries, overdue, dogs, cats };
   }, [filteredData]);
 
   const selectedReport = REPORT_TYPES.find((r) => r.value === reportType)!;
@@ -296,7 +295,6 @@ export function ConsultationReportDialog({ open, onOpenChange, data }: Consultat
         <div class="stat"><div class="stat-label">Total Encounters</div><div class="stat-value">${stats.total}</div></div>
         <div class="stat"><div class="stat-label">Dogs</div><div class="stat-value">${stats.dogs}</div></div>
         <div class="stat"><div class="stat-label">Cats</div><div class="stat-value">${stats.cats}</div></div>
-        <div class="stat"><div class="stat-label">Other Species</div><div class="stat-value">${stats.otherSpecies}</div></div>
         <div class="stat"><div class="stat-label">Completed</div><div class="stat-value">${stats.completed}</div></div>
         <div class="stat"><div class="stat-label">In Progress</div><div class="stat-value">${stats.inProgress}</div></div>
         <div class="stat"><div class="stat-label">Waiting / Scheduled</div><div class="stat-value">${stats.waiting}</div></div>
@@ -357,7 +355,6 @@ export function ConsultationReportDialog({ open, onOpenChange, data }: Consultat
     const bySpecies = [
       { label: "Dogs", count: stats.dogs },
       { label: "Cats", count: stats.cats },
-      { label: "Other Species", count: stats.otherSpecies },
     ];
     const byCategory = [
       { label: "EMR Consultations", count: stats.consultations },
@@ -411,8 +408,8 @@ export function ConsultationReportDialog({ open, onOpenChange, data }: Consultat
           <thead><tr><th>${escapeHtml(label)}</th><th class="right">Total</th><th class="right">Dogs</th><th class="right">Cats</th><th class="right">Completed</th><th class="right">In Progress</th><th class="right">Waiting</th></tr></thead>
           <tbody>
             ${groups.map(g => {
-              const dogs = g.rows.filter(r => (r.species||'').toLowerCase()==='dog').length;
-              const cats = g.rows.filter(r => (r.species||'').toLowerCase()==='cat').length;
+              const dogs = g.rows.filter(r => /dog|canine/i.test(r.species || "")).length;
+              const cats = g.rows.filter(r => /cat|feline/i.test(r.species || "")).length;
               const completed = g.rows.filter(r => r.status === "completed").length;
               const inProg = g.rows.filter(r => r.status === "in-consultation" || r.status === "treatment").length;
               const waiting = g.rows.filter(r => r.status === "waiting" || r.status === "scheduled").length;
@@ -504,7 +501,7 @@ export function ConsultationReportDialog({ open, onOpenChange, data }: Consultat
       <div><strong>Period / Filter:</strong> ${escapeHtml(filterSummary)}</div>
       <div><strong>Generated:</strong> ${escapeHtml(generatedAt)}</div>
       <div><strong>Total Records:</strong> ${filteredData.length}</div>
-      <div><strong>Dogs:</strong> ${stats.dogs} &nbsp;|&nbsp; <strong>Cats:</strong> ${stats.cats} &nbsp;|&nbsp; <strong>Other:</strong> ${stats.otherSpecies}</div>
+      <div><strong>Dogs:</strong> ${stats.dogs} &nbsp;|&nbsp; <strong>Cats:</strong> ${stats.cats}</div>
     </div>
   </div>
   ${bodyContent}

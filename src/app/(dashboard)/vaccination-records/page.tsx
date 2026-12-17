@@ -23,11 +23,12 @@ import {
   Clock,
   User,
   Loader2,
+  BarChart3,
 } from "lucide-react";
 import html2canvas from "html2canvas-pro";
 import jsPDF from "jspdf";
 import { TableColumnFilter } from "@/components/dashboard/table-column-filter";
-import { ExportTableDialog } from "@/components/dashboard/export-table-dialog";
+import { TableReportDialog } from "@/components/dashboard/table-report-dialog";
 import { PetAvatar } from "@/components/dashboard/pet-avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -519,29 +520,7 @@ export default function VaccinationRecordsPage() {
   const safePage = Math.min(page, totalPages);
   const rows = filtered.slice((safePage - 1) * pageSize, safePage * pageSize);
 
-  const handleExport = (recordsToExport: VaccinationRecordItem[], filterSummary?: string) => {
-    if (recordsToExport.length === 0) {
-      toast.error("No immunization records match the selected export filter.");
-      return;
-    }
 
-    const content =
-      "Record No,Pet Name,Species,Breed,Owner Name,Barangay,Vaccine,Batch No,Date Administered,Next Due,Veterinarian,Status\n" +
-      recordsToExport
-        .map(
-          (r) =>
-            `"${r.id}","${r.petName}","${r.species}","${r.breed}","${r.ownerName}","${r.barangay}","${r.vaccine}","${r.batch}","${r.date}","${r.nextDue}","${r.vet}","${r.status}"`
-        )
-        .join("\n");
-    const blob = new Blob([content], { type: "text/csv;charset=utf-8;" });
-    const url = window.URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `cvo_vaccination_ledger_${new Date().toISOString().split("T")[0]}.csv`;
-    a.click();
-    window.URL.revokeObjectURL(url);
-    toast.success(`Exported ${recordsToExport.length} immunization records to CSV${filterSummary ? ` (${filterSummary})` : ""}`);
-  };
 
   const handlePrintCertificate = () => {
     if (typeof window === "undefined") return;
@@ -742,7 +721,7 @@ export default function VaccinationRecordsPage() {
             className="gap-2 text-xs cursor-pointer shadow-xs"
             onClick={() => setExportDialogOpen(true)}
           >
-            <Download className="size-3.5" /> Export Ledger CSV
+            <BarChart3 className="size-3.5" /> Generate Report
           </Button>
         }
       />
@@ -1186,30 +1165,48 @@ export default function VaccinationRecordsPage() {
         </DialogContent>
       </Dialog>
 
-      {/* ── Pre-Export Filter Dialog ── */}
-      <ExportTableDialog
+      {/* ── Report Dialog ── */}
+      <TableReportDialog
         open={exportDialogOpen}
         onOpenChange={setExportDialogOpen}
-        title="Export Immunization Ledger"
-        description="Filter vaccination logs by day, month, year, date range, species, vaccine type, or status before exporting to CSV."
+        title="Vaccination Records Report"
+        description="Generate a printable immunization ledger for Cagayan de Oro City. Filter by administration date, species, vaccine type, or status."
         data={records}
         dateExtractor={(r) => r.date}
+        filenamePrefix="cvo-vaccination-report"
+        groupBy={{ label: "Barangay", getKey: (r) => r.barangay || "Unspecified" }}
+        columns={[
+          { header: "Record No.", getValue: (r) => r.id },
+          { header: "Pet Name", getValue: (r) => r.petName },
+          { header: "Species", getValue: (r) => r.species },
+          { header: "Breed", getValue: (r) => r.breed || "—" },
+          { header: "Owner Name", getValue: (r) => r.ownerName },
+          { header: "Barangay", getValue: (r) => r.barangay || "—" },
+          { header: "Vaccine", getValue: (r) => r.vaccine },
+          { header: "Batch No.", getValue: (r) => r.batch || "—" },
+          { header: "Date Administered", getValue: (r) => formatDateDisplay(r.date) },
+          { header: "Next Due", getValue: (r) => formatDateDisplay(r.nextDue) },
+          { header: "Veterinarian", getValue: (r) => r.vet || "—" },
+          { header: "Status", getValue: (r) => r.status || "—" },
+        ]}
+        summaryCards={[
+          { label: "Dogs", getValue: (rows) => rows.filter((r) => /dog|canine/i.test(r.species || "")).length },
+          { label: "Cats", getValue: (rows) => rows.filter((r) => /cat|feline/i.test(r.species || "")).length },
+          { label: "Upcoming Due (30 Days)", getValue: (rows) => rows.filter((r) => isDueSoon(r.nextDue)).length },
+          { label: "Overdue", getValue: (rows) => rows.filter((r) => r.status === "overdue" || isOverdue(r.nextDue)).length },
+        ]}
         customFilters={[
           {
             id: "species",
             label: "Species",
             placeholder: "All Species",
             options: [
-              { label: "All Species", value: "ALL" },
               { label: "Canine / Dog", value: "Canine" },
               { label: "Feline / Cat", value: "Feline" },
-              { label: "Livestock", value: "Livestock" },
             ],
             predicate: (r, val) => {
-              if (val === "ALL") return true;
               if (val === "Canine") return r.species.toLowerCase().includes("canine") || r.species.toLowerCase().includes("dog");
-              if (val === "Feline") return r.species.toLowerCase().includes("feline") || r.species.toLowerCase().includes("cat");
-              return r.species.toLowerCase().includes(val.toLowerCase());
+              return r.species.toLowerCase().includes("feline") || r.species.toLowerCase().includes("cat");
             },
           },
           {
@@ -1217,34 +1214,25 @@ export default function VaccinationRecordsPage() {
             label: "Vaccine Type",
             placeholder: "All Vaccines",
             options: [
-              { label: "All Vaccines", value: "ALL" },
               { label: "Anti-Rabies", value: "Rabies" },
               { label: "5-in-1 / DHPP", value: "DHPP" },
               { label: "4-in-1 / FVRCP", value: "FVRCP" },
               { label: "Deworming", value: "Deworming" },
             ],
-            predicate: (r, val) => {
-              if (val === "ALL") return true;
-              return r.vaccine.toLowerCase().includes(val.toLowerCase());
-            },
+            predicate: (r, val) => (r.vaccine || "").toLowerCase().includes(val.toLowerCase()),
           },
           {
             id: "status",
             label: "Immunization Status",
             placeholder: "All Statuses",
             options: [
-              { label: "All Statuses", value: "ALL" },
               { label: "Complete / Up to Date", value: "complete" },
               { label: "Scheduled / Due Soon", value: "scheduled" },
               { label: "Overdue", value: "overdue" },
             ],
-            predicate: (r, val) => {
-              if (val === "ALL") return true;
-              return r.status === val;
-            },
+            predicate: (r, val) => r.status === val,
           },
         ]}
-        onExport={handleExport}
       />
     </div>
   );
