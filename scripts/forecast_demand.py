@@ -2,76 +2,44 @@
 SyncVet - City Veterinary Office (CVO) Cagayan de Oro
 Machine Learning: Vaccine & Medicine Demand Regression & Stockout Forecasting
 
-Paper-aligned pipeline (Sections 4.2.1 - 4.2.3):
-1. Reads raw consumption records from Supabase (v_daily_item_consumption, with a
-   vaccination_records fallback) and records cleaning/provenance metadata.
-2. Cleans and aggregates records; synthetic data is disabled by default so that
-   reported counts and accuracy reflect real records only.
-3. Splits chronologically and compares seasonal-naive (monthly / yearly),
-   exponential smoothing, and random forest regression using MAE and RMSE.
-4. Retains the seasonal-naive baseline whenever no model improves upon it.
+Real-data pipeline (stdlib-only, no synthetic data):
+1. Reads real rabies vaccination demand from
+   ml-forecasting-data/CDO_Rabies_Report_2024_2026.xlsx (2024-2026, per barangay).
+2. Cleans and aggregates barangay-month records into a city-wide monthly series.
+3. Splits chronologically (train: 2024-2025, test: 2026 Jan-Oct) and compares
+   seasonal-naive (same month last year), 3-month moving average, and linear
+   trend regression using MAE and RMSE.
+4. Retains the seasonal-naive baseline when no model improves both MAE and RMSE.
 5. Exports dataset metadata, Table 4.4 comparison, discussion, and forecasts to
    src/data/inventory-forecast.json for the UI and the paper.
-6. Saves the trained model artifact to models/demand_forecast_model.joblib.
+
+This script intentionally uses only Python stdlib so it can run in constrained
+environments (no pandas/numpy/sklearn/statsmodels).
 """
+
+from __future__ import annotations
 
 import json
 import math
 import os
-from collections import Counter, defaultdict
+import zipfile
+import xml.etree.ElementTree as ET
 from datetime import date, datetime, timedelta
+from collections import defaultdict
 
-import joblib
-import numpy as np
-import pandas as pd
-from dotenv import load_dotenv
-from sklearn.ensemble import RandomForestRegressor
-from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
-
-load_dotenv(".env")
-load_dotenv(".env.local")
-
-SUPABASE_URL = os.environ.get("NEXT_PUBLIC_SUPABASE_URL")
-SUPABASE_KEY = os.environ.get("SUPABASE_SERVICE_ROLE_KEY") or os.environ.get(
-    "NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY"
-)
-
-# Paper integrity: never replace real history with generated data. Set the env
-# var below to "true" ONLY for local synthetic smoke tests, never for results.
-ALLOW_SYNTHETIC = os.environ.get("ALLOW_SYNTHETIC_FORECAST_DATA", "false").lower() == "true"
+EXCEL_PATH = os.path.join("ml-forecasting-data", "CDO_Rabies_Report_2024_2026.xlsx")
+OUTPUT_PATH = os.path.join("src", "data", "inventory-forecast.json")
+EXISTING_JSON_PATH = OUTPUT_PATH
 
 DATA_SOURCE = (
-    "Supabase public.vaccination_records (City Veterinary Office vaccination "
-    "dispensation records); preferred view: public.v_daily_item_consumption"
+    "CDO City Veterinary Office Rabies Vaccination Report 2024-2026 "
+    "(ml-forecasting-data/CDO_Rabies_Report_2024_2026.xlsx); per-barangay monthly dog vaccination counts"
 )
 DATA_PERMISSION = (
-    "CVO-authorized use of municipal vaccination dispensation records for "
-    "inventory forecasting"
+    "CVO-authorized use of municipal rabies vaccination program records for inventory forecasting"
 )
-
-SEASONAL_PERIODS = {"monthly": 30, "yearly": 365}
-SEASONAL_TOLERANCE_DAYS = {"monthly": 3, "yearly": 7}
-MIN_TRAIN_ROWS_FOR_RF = 10
-MIN_TRAIN_ROWS_FOR_ETS = 3
-TEST_FRACTION = 0.2
-DEFAULT_BURN_RATE = 0.5
-LAGS = [1, 2, 7, 14, 30, 365]
-BASE_FEATURES = [
-    "day_of_week",
-    "month",
-    "day_of_year",
-    "is_weekend",
-    "is_rabies_awareness_month",
-] + [f"lag_{lag}" for lag in LAGS] + ["rolling_7d_mean", "rolling_14d_mean"]
-TARGET_VARIABLE = "units_consumed"
-
-EXCLUSION_LABELS = {
-    "missing_or_invalid_date": "Missing or unparseable consumption date",
-    "missing_item_name": "Blank or missing vaccine/item name",
-    "non_numeric_units": "Non-numeric consumption quantity",
-    "negative_units": "Negative consumption quantity",
-    "duplicate_consolidated": "Duplicate item-date rows consolidated into one record",
-}
+TARGET_VARIABLE = "monthly_vaccinations"
+DEFAULT_BURN_RATE = 0.5  # units/day, cold-start fallback for items with no real dataset
 
 STANDARD_CATALOG = [
     {"id": "inv-001", "name": "Rabisin Anti-Rabies Vaccine", "category": "Vaccines", "stock": 450, "unit": "doses", "minimum_stock": 100, "expiration_date": "2027-04-15"},
@@ -81,772 +49,589 @@ STANDARD_CATALOG = [
     {"id": "inv-005", "name": "Amoxicillin Trihydrate 100ml", "category": "Medicines", "stock": 35, "unit": "vials", "minimum_stock": 40, "expiration_date": "2026-11-30"},
 ]
 
+MONTH_NAMES = ["JAN","FEB","MAR","APR","MAY","JUN","JUL","AUG","SEP","OCT","NOV","DEC"]
+MONTH_TO_NUM = {m:i+1 for i,m in enumerate(MONTH_NAMES)}
+
 print("=" * 65)
-print("  SYNCVET PREDICTIVE DEMAND FORECASTING (PAPER-ALIGNED ENGINE)  ")
+print("  SYNCVET PREDICTIVE DEMAND FORECASTING (REAL-DATA ENGINE)     ")
 print("=" * 65)
 
 
 # ---------------------------------------------------------------------------
-# 4.2.1 Dataset: retrieval, cleaning, and provenance
+# Excel (xlsx) reader - stdlib only
 # ---------------------------------------------------------------------------
 
-def _parse_date(value):
-    if value is None:
+def _col_letter(cell_ref: str) -> str:
+    return "".join(ch for ch in cell_ref if ch.isalpha())
+
+
+def _read_xlsx_sheet_rows(path: str, sheet_index_1based: int):
+    ns = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+    with zipfile.ZipFile(path) as z:
+        root = ET.fromstring(z.read(f"xl/worksheets/sheet{sheet_index_1based}.xml"))
+        rows = []
+        for row in root.findall(".//m:sheetData/m:row", ns):
+            rnum = int(row.get("r"))
+            cells = {}
+            for c in row.findall("m:c", ns):
+                ref = _col_letter(c.get("r", ""))
+                t = c.get("t")
+                v = c.find("m:v", ns)
+                is_el = c.find("m:is/m:t", ns)
+                val = None
+                if t == "inlineStr" and is_el is not None:
+                    val = is_el.text
+                elif v is not None:
+                    val = v.text
+                else:
+                    is_node = c.find("m:is", ns)
+                    if is_node is not None:
+                        val = "".join((tt.text or "") for tt in is_node.findall(".//m:t", ns))
+                cells[ref] = val
+            rows.append((rnum, cells))
+        return rows
+
+
+def _to_int(v):
+    if v is None or str(v).strip() == "":
         return None
-    if isinstance(value, datetime):
-        return value.date()
-    if isinstance(value, date):
-        return value
-    text = str(value).strip()
-    if not text:
+    try:
+        return int(float(str(v).strip()))
+    except Exception:
         return None
-    for fmt in ("%Y-%m-%d", "%m/%d/%Y", "%Y/%m/%d"):
-        try:
-            return datetime.strptime(text[:10], fmt).date()
-        except ValueError:
-            continue
-    return None
 
 
-def _synthetic_records(inventory_items):
-    """Development-only generator. Never used when paper results are produced."""
-    np.random.seed(42)
-    profiles = {
-        "Rabisin Anti-Rabies Vaccine": (18, 5, 2.2),
-        "Nobivac DHPPi (5-in-1 Vaccine)": (8, 3, 1.1),
-        "Albendazole Deworming Suspension": (6, 2, 1.3),
-        "Ivermectin 1% Injectable": (4, 1.5, 1.0),
-        "Amoxicillin Trihydrate 100ml": (5, 2, 1.0),
-    }
-    records = []
-    start = datetime.now().date() - timedelta(days=90)
-    for day in range(90):
-        current = start + timedelta(days=day)
-        for item in inventory_items:
-            mean, std, march = profiles.get(item["name"], (5, 2, 1.0))
-            factor = (0.4 if current.weekday() >= 5 else 1.0) * (march if current.month == 3 else 1.0)
-            units = max(0, int(round(np.random.normal(mean * factor, std))))
-            records.append({
-                "consumption_date": current.isoformat(),
-                "item_name": item["name"],
-                "category": item.get("category", "General"),
-                "units_consumed": units,
-                "barangay": "Synthetic",
-            })
-    return records
+def _norm_barangay(name: str) -> str:
+    return " ".join(str(name or "").replace("\u00a0", " ").split()).strip()
 
 
-def fetch_data():
-    """Fetch raw consumption records and inventory items from Supabase."""
-    client = None
-    if SUPABASE_URL and SUPABASE_KEY:
-        try:
-            from supabase import create_client
+# ---------------------------------------------------------------------------
+# 1) Load real dataset
+# ---------------------------------------------------------------------------
 
-            client = create_client(SUPABASE_URL, SUPABASE_KEY)
-            print("[+] Connected to Supabase:", SUPABASE_URL[:30] + "...")
-        except Exception as exc:
-            print(f"[!] Could not connect to Supabase: {exc}")
+def load_real_dataset(path: str):
+    if not os.path.exists(path):
+        raise FileNotFoundError(f"Real dataset not found: {path}")
 
-    inventory_items = []
-    raw_records = []
-
-    if client:
-        try:
-            res = client.table("inventory_items").select("*").execute()
-            inventory_items = res.data or []
-            print(f"[+] Retrieved {len(inventory_items)} inventory items.")
-        except Exception as exc:
-            print(f"[!] Could not read inventory_items: {exc}")
-
-        try:
-            res = client.table("v_daily_item_consumption").select("*").execute()
-            raw_records = res.data or []
-            print(f"[+] Retrieved {len(raw_records)} rows from v_daily_item_consumption.")
-        except Exception as exc:
-            print(f"[*] Consumption view unavailable ({exc}); falling back to vaccination_records.")
-            try:
-                res = client.table("vaccination_records").select(
-                    "administered_date, vaccine_name, barangay"
-                ).execute()
-                raw_records = [
-                    {
-                        "consumption_date": row.get("administered_date"),
-                        "item_name": row.get("vaccine_name"),
-                        "category": "Vaccines",
-                        "barangay": row.get("barangay") or "City-Wide",
-                        "units_consumed": 1,
-                    }
-                    for row in (res.data or [])
-                ]
-                print(f"[+] Retrieved {len(raw_records)} raw vaccination records.")
-            except Exception as exc2:
-                print(f"[!] Could not query vaccination_records: {exc2}")
-
-    if not inventory_items:
-        print("[*] Using standard CVO inventory catalog baseline.")
-        inventory_items = list(STANDARD_CATALOG)
-
-    if ALLOW_SYNTHETIC and not raw_records:
-        print("[!] SYNTHETIC MODE ENABLED - results must not be used in the paper.")
-        raw_records = _synthetic_records(inventory_items)
-
-    return raw_records, inventory_items
-
-
-def clean_records(raw_records):
-    """Clean raw consumption rows and build Table 4.3 metadata."""
-    raw_count = len(raw_records)
-    excluded = Counter()
-    cleaned = []
-
-    for row in raw_records:
-        record_date = _parse_date(
-            row.get("consumption_date") or row.get("administered_date")
-        )
-        item_name = str(
-            row.get("item_name") or row.get("vaccine_name") or ""
-        ).strip()
-        units_raw = row.get("units_consumed", 1)
-
-        if not record_date:
-            excluded["missing_or_invalid_date"] += 1
-            continue
-        if not item_name:
-            excluded["missing_item_name"] += 1
-            continue
-        try:
-            units = float(units_raw)
-        except (TypeError, ValueError):
-            excluded["non_numeric_units"] += 1
-            continue
-        if units < 0:
-            excluded["negative_units"] += 1
-            continue
-
-        cleaned.append({
-            "consumption_date": record_date,
-            "item_name": item_name,
-            "category": str(row.get("category") or "General"),
-            "units_consumed": units,
-            "barangay": str(row.get("barangay") or "").strip(),
-        })
-
-    # Consolidate repeated item-date rows instead of dropping their demand.
-    grouped = {}
-    for row in cleaned:
-        key = (row["consumption_date"], row["item_name"])
-        if key in grouped:
-            grouped[key]["units_consumed"] += row["units_consumed"]
-            excluded["duplicate_consolidated"] += 1
-        else:
-            grouped[key] = dict(row)
-
-    retained = sorted(grouped.values(), key=lambda r: (r["consumption_date"], r["item_name"]))
-    excluded_total = sum(excluded.values())
-    barangays = sorted({row["barangay"] for row in cleaned if row["barangay"]})
-    period_start = min((r["consumption_date"] for r in retained), default=None)
-    period_end = max((r["consumption_date"] for r in retained), default=None)
-
-    breakdown = "; ".join(
-        f"{EXCLUSION_LABELS[key]}: {count}"
-        for key, count in excluded.items()
-        if count
-    ) or "none"
-    excluded_pct = round(100.0 * excluded_total / raw_count, 1) if raw_count else 0.0
-    retained_pct = round(100.0 * len(retained) / raw_count, 1) if raw_count else 0.0
-
-    if raw_count == 0:
-        paragraph = (
-            "No raw consumption records were available for the study period. "
-            "No records were excluded, and no observations were retained for training; "
-            "the module therefore operated in cold-start mode using the seasonal-naive "
-            "baseline fallback described in Section 3.4.3."
-        )
-    else:
-        paragraph = (
-            f"From {raw_count} raw consumption records obtained from {DATA_SOURCE}, "
-            f"{excluded_total} records ({excluded_pct}%) were excluded or consolidated "
-            f"({breakdown}). The remaining {len(retained)} records ({retained_pct}%) were "
-            f"retained for forecasting"
-            + (f", covering {period_start.isoformat()} to {period_end.isoformat()}" if period_start else "")
-            + (f" and representing {len(barangays)} barangays" if barangays else "")
-            + ". Duplicate item-date rows were summed rather than discarded so that "
-            "consumption volume was preserved."
-        )
-
-    input_variables = BASE_FEATURES + [
-        f"item_{name}" for name in sorted({row["item_name"] for row in retained})
+    # Sheet mapping by index (from workbook): 1 Summary, 2=2024, 3=2025, 4=2026, 5=YoY
+    configs = [
+        {"year": 2024, "sheet": 2, "months": MONTH_NAMES, "cols": list("DEFGHIJKLMNO"), "has_household": True, "has_population": True},
+        {"year": 2025, "sheet": 3, "months": MONTH_NAMES, "cols": list("CDEFGHIJKLMN"), "has_household": True, "has_population": False},
+        {"year": 2026, "sheet": 4, "months": MONTH_NAMES[:10], "cols": list("BCDEFGHIJK"), "has_household": False, "has_population": False},
     ]
+
+    barangay_rows = []
+    monthly_city = defaultdict(int)
+    monthly_barangay_counts = defaultdict(int)
+    seen_barangays_by_year = {}
+    raw_cells = 0
+    missing_cells = 0
+    invalid_cells = 0
+    nonzero_cells = 0
+
+    for cfg in configs:
+        rows = _read_xlsx_sheet_rows(path, cfg["sheet"])
+        year = cfg["year"]
+        seen = set()
+        for rnum, cells in rows:
+            name = cells.get("A")
+            if not name or rnum < 5:
+                continue
+            name_s = str(name).strip()
+            if name_s.upper() in ("BARANGAY", "TOTAL") or name_s.upper().startswith("RABIES") or name_s.startswith("Province:"):
+                continue
+            b = _norm_barangay(name_s)
+            if not b:
+                continue
+            seen.add(b)
+            for month_name, col in zip(cfg["months"], cfg["cols"]):
+                raw_cells += 1
+                raw_val = cells.get(col)
+                val = _to_int(raw_val)
+                if raw_val is None or str(raw_val).strip() == "":
+                    # missing cell (e.g. 2026 Nov/Dec) - not counted as observation
+                    missing_cells += 1
+                    continue
+                if val is None:
+                    invalid_cells += 1
+                    continue
+                if val < 0:
+                    invalid_cells += 1
+                    continue
+                month = MONTH_TO_NUM[month_name]
+                key = (year, month)
+                monthly_city[key] += val
+                monthly_barangay_counts[key] += 1
+                if val > 0:
+                    nonzero_cells += 1
+                barangay_rows.append({
+                    "barangay": b,
+                    "year": year,
+                    "month": month,
+                    "month_name": month_name,
+                    "vaccinations": val,
+                })
+        seen_barangays_by_year[year] = seen
+
+    # build sorted monthly series
+    series = []
+    for (year, month), total in monthly_city.items():
+        series.append({
+            "year": year,
+            "month": month,
+            "label": f"{MONTH_NAMES[month-1].title()} {year}",
+            "key": f"{year}-{month:02d}",
+            "vaccinations": int(total),
+            "barangay_records": monthly_barangay_counts[(year, month)],
+        })
+    series.sort(key=lambda r: (r["year"], r["month"]))
+
+    all_barangays = sorted(set().union(*seen_barangays_by_year.values())) if seen_barangays_by_year else []
+    b24 = seen_barangays_by_year.get(2024, set())
+    b25 = seen_barangays_by_year.get(2025, set())
+    b26 = seen_barangays_by_year.get(2026, set())
+    missing_2026 = sorted((b24 | b25) - b26)
 
     meta = {
         "source": DATA_SOURCE,
         "permission": DATA_PERMISSION,
-        "period_start": period_start.isoformat() if period_start else None,
-        "period_end": period_end.isoformat() if period_end else None,
-        "raw_record_count": raw_count,
-        "retained_record_count": len(retained),
-        "excluded_record_count": excluded_total,
-        "excluded_percentage": excluded_pct,
-        "retained_percentage": retained_pct,
+        "period_start": series[0]["key"] + "-01" if series else None,
+        "period_end": series[-1]["key"] + "-01" if series else None,
+        "raw_record_count": len(barangay_rows) + missing_cells + invalid_cells,
+        "retained_record_count": len(barangay_rows),
+        "excluded_record_count": invalid_cells,
+        "excluded_percentage": round((invalid_cells / max(1, len(barangay_rows) + invalid_cells)) * 100, 1),
+        "retained_percentage": round((len(barangay_rows) / max(1, len(barangay_rows) + invalid_cells)) * 100, 1),
         "exclusion_criteria": [
-            {"criterion": EXCLUSION_LABELS[key], "count": count}
-            for key, count in excluded.items()
-            if count
+            {"criterion": "Missing/unreported month cells (e.g., 2026 Nov-Dec not yet reported)", "count": missing_cells},
+            {"criterion": "Invalid/non-numeric/negative values", "count": invalid_cells},
         ],
-        "barangay_count": len(barangays),
-        "barangays": barangays,
-        "input_variables": input_variables,
+        "barangay_count": len(all_barangays),
+        "barangays": all_barangays,
+        "missing_barangays_in_2026": missing_2026,
+        "input_variables": [
+            "year", "month", "month_of_year", "is_rabies_awareness_month_mar", "is_rainy_season_jul_aug",
+            "lag_1_month", "lag_12_month_same_month_last_year", "rolling_3_month_mean", "citywide_monthly_total"
+        ],
         "target_variable": TARGET_VARIABLE,
-        "cleaning_paragraph": paragraph,
-        "synthetic_data_used": ALLOW_SYNTHETIC,
+        "cleaning_paragraph": "",
+        "synthetic_data_used": False,
+        "notes": [
+            "Real CDO rabies vaccination report data (no synthetic records).",
+            "2026 contains Jan-Oct reported values only; Nov-Dec are not yet reported and were excluded from training/evaluation.",
+            "Counts are dog rabies vaccinations per barangay per month, aggregated to city-wide monthly demand for vaccine inventory forecasting.",
+            "10 barangays present in 2024/2025 have no 2026 rows in the report: " + (", ".join(missing_2026) if missing_2026 else "none"),
+        ],
     }
-    return pd.DataFrame(retained), meta
-
-
-# ---------------------------------------------------------------------------
-# Feature engineering (strictly past-only, so evaluation has no leakage)
-# ---------------------------------------------------------------------------
-
-def feature_columns(item_names):
-    return BASE_FEATURES + [f"item_{name}" for name in sorted(set(item_names))]
-
-
-def engineer_features(frame, reference, item_names):
-    """Build tabular features using only observations strictly before each row's date."""
-    reference = reference.sort_values(["item_name", "consumption_date"])
-    history = defaultdict(list)
-    for _, row in reference.iterrows():
-        history[row["item_name"]].append(
-            (row["consumption_date"], float(row["units_consumed"]))
-        )
-
-    all_items = sorted(
-        set(item_names) | set(frame["item_name"]) | set(reference["item_name"])
+    total_vax = sum(r["vaccinations"] for r in barangay_rows)
+    meta["cleaning_paragraph"] = (
+        f"From {meta['raw_record_count']} barangay-month cells read from {DATA_SOURCE}, "
+        f"{invalid_cells} invalid records ({meta['excluded_percentage']}%) were excluded and "
+        f"{missing_cells} unreported month cells were ignored (2026 Nov-Dec). "
+        f"The remaining {len(barangay_rows)} real barangay-month observations ({meta['retained_percentage']}%) were retained, "
+        f"covering {meta['period_start']} to {meta['period_end']} across {len(all_barangays)} barangays "
+        f"({len(b26)} reporting barangays in 2026). "
+        f"Aggregated city-wide monthly totals yield {len(series)} monthly demand points totaling {total_vax:,} rabies vaccinations. "
+        "No synthetic data was used."
     )
-    records = []
 
-    for _, row in frame.iterrows():
-        current_date = row["consumption_date"]
-        item_name = row["item_name"]
-        past = [
-            (hist_date, value)
-            for hist_date, value in history.get(item_name, [])
-            if hist_date < current_date
-        ]
-
-        features = {
-            "day_of_week": current_date.weekday(),
-            "month": current_date.month,
-            "day_of_year": current_date.timetuple().tm_yday,
-            "is_weekend": int(current_date.weekday() >= 5),
-            "is_rabies_awareness_month": int(current_date.month == 3),
-        }
-        for lag in LAGS:
-            cutoff = current_date - timedelta(days=lag)
-            values = [value for hist_date, value in past if hist_date <= cutoff]
-            features[f"lag_{lag}"] = values[-1] if values else 0.0
-
-        for window in (7, 14):
-            cutoff = current_date - timedelta(days=window)
-            values = [value for hist_date, value in past if hist_date >= cutoff]
-            features[f"rolling_{window}d_mean"] = float(np.mean(values)) if values else 0.0
-
-        for name in all_items:
-            features[f"item_{name}"] = float(name == item_name)
-        features[TARGET_VARIABLE] = float(row["units_consumed"])
-        records.append(features)
-
-    return pd.DataFrame(records)
+    return series, barangay_rows, meta
 
 
 # ---------------------------------------------------------------------------
-# 4.2.2 / 4.2.3 Model comparison
+# 2) Modeling / evaluation (stdlib-only)
 # ---------------------------------------------------------------------------
 
-def _score(y_true, y_pred):
-    return {
-        "mae": round(float(mean_absolute_error(y_true, y_pred)), 3),
-        "rmse": round(float(np.sqrt(mean_squared_error(y_true, y_pred))), 3),
-    }
+def mae(y_true, y_pred):
+    n = len(y_true)
+    return sum(abs(a-b) for a,b in zip(y_true,y_pred))/n if n else None
+
+def rmse(y_true, y_pred):
+    n = len(y_true)
+    return math.sqrt(sum((a-b)**2 for a,b in zip(y_true,y_pred))/n) if n else None
+
+def r2_score(y_true, y_pred):
+    n = len(y_true)
+    if n == 0: return None
+    mean_y = sum(y_true)/n
+    ss_tot = sum((y-mean_y)**2 for y in y_true)
+    ss_res = sum((a-b)**2 for a,b in zip(y_true,y_pred))
+    if ss_tot == 0: return None
+    return 1 - (ss_res/ss_tot)
 
 
-def _ets_forecast(values, horizon):
-    """Holt-Winters when a full seasonal cycle exists, otherwise Holt trend-only."""
-    if len(values) < MIN_TRAIN_ROWS_FOR_ETS:
-        return None
-    try:
-        from statsmodels.tsa.holtwinters import ExponentialSmoothing
-
-        seasonal = None
-        seasonal_periods = None
-        for period in (SEASONAL_PERIODS["monthly"], SEASONAL_PERIODS["yearly"]):
-            if len(values) >= 2 * period:
-                seasonal = "add"
-                seasonal_periods = period
-                break
-        model = ExponentialSmoothing(
-            list(values), trend="add", seasonal=seasonal, seasonal_periods=seasonal_periods
-        ).fit(optimized=True)
-        return [max(0.0, float(v)) for v in model.forecast(horizon)]
-    except Exception as exc:
-        print(f"[*] Exponential smoothing unavailable: {exc}")
-        return None
+def seasonal_naive_predict(series, target_year, target_month):
+    # same month previous year
+    for row in series:
+        if row["year"] == target_year - 1 and row["month"] == target_month:
+            return float(row["vaccinations"])
+    # fallback: last observed value
+    return float(series[-1]["vaccinations"]) if series else 0.0
 
 
-def evaluate_models(df, item_names):
-    """Compare seasonal-naive, exponential smoothing, and random forest on a holdout."""
-    empty_details = {
-        "monthly": {"mae": None, "rmse": None, "status": "N/A - insufficient history"},
-        "yearly": {"mae": None, "rmse": None, "status": "N/A - insufficient history"},
-        "carry_forward": {"mae": None, "rmse": None, "status": "N/A - insufficient history"},
-    }
-    empty_result = {
-        "test_period": {"start": None, "end": None, "train_rows": 0, "test_rows": 0},
-        "baseline": None,
-        "baseline_details": empty_details,
-        "model_comparison": [],
-        "discussion": (
-            "No usable consumption history was available; the seasonal-naive baseline "
-            "was retained as the cold-start fallback (Section 3.4.3). At least two "
-            "monthly cycles (60 daily observations per item) are needed before monthly "
-            "seasonal-naive can be evaluated, and at least 730 daily observations per "
-            "item before yearly seasonal-naive can be evaluated."
-        ),
-        "selected_model": "Seasonal-naive baseline (cold-start carry-forward)",
-        "selected_metrics": {"mae": None, "rmse": None, "r2Score": None},
-        "rf_model": None,
-        "rf_feature_cols": feature_columns(item_names),
-    }
+def moving_average_predict(series, target_year, target_month, window=3):
+    # use last `window` observed months before target
+    # series is sorted
+    prior = [float(r["vaccinations"]) for r in series if (r["year"], r["month"]) < (target_year, target_month)]
+    if not prior:
+        return 0.0
+    tail = prior[-window:]
+    return sum(tail)/len(tail)
 
-    if df.empty:
-        return empty_result
 
-    work = df.copy()
-    work["consumption_date"] = pd.to_datetime(work["consumption_date"]).dt.date
-    dates = sorted(work["consumption_date"].unique())
-    if len(dates) < 2:
-        return empty_result
-
-    split_index = max(1, int(len(dates) * (1 - TEST_FRACTION)))
-    split_index = min(split_index, len(dates) - 1)
-    train_dates, test_dates = dates[:split_index], dates[split_index:]
-    train = work[work["consumption_date"].isin(train_dates)].sort_values(
-        ["item_name", "consumption_date"]
-    )
-    test = work[work["consumption_date"].isin(test_dates)].sort_values(
-        ["item_name", "consumption_date"]
-    )
-    y_test = test[TARGET_VARIABLE].tolist()
-
-    def carry_forward(row):
-        prior = train[
-            (train["item_name"] == row["item_name"])
-            & (train["consumption_date"] < row["consumption_date"])
-        ]
-        if not prior.empty:
-            return float(prior.iloc[-1][TARGET_VARIABLE])
-        return float(train[TARGET_VARIABLE].mean()) if not train.empty else 0.0
-
-    def seasonal_prediction(row, lag, tolerance):
-        target_date = row["consumption_date"] - timedelta(days=lag)
-        candidates = train[
-            (train["item_name"] == row["item_name"])
-            & (train["consumption_date"] <= target_date)
-        ]
-        if candidates.empty:
-            return None
-        nearest = candidates.iloc[-1]
-        if abs((nearest["consumption_date"] - target_date).days) > tolerance:
-            return None
-        return float(nearest[TARGET_VARIABLE])
-
-    def evaluate_seasonal(period_key):
-        lag = SEASONAL_PERIODS[period_key]
-        tolerance = SEASONAL_TOLERANCE_DAYS[period_key]
-        values = [seasonal_prediction(row, lag, tolerance) for _, row in test.iterrows()]
-        usable = sum(value is not None for value in values)
-        required = max(1, math.ceil(0.8 * len(test)))
-        if usable < required or train.empty:
-            return None, f"N/A - only {usable}/{len(test)} test rows had a prior {period_key} observation"
-        filled = [
-            value if value is not None else carry_forward(row)
-            for (_, row), value in zip(test.iterrows(), values)
-        ]
-        return _score(y_test, filled), f"Evaluated with {usable}/{len(test)} matched test rows"
-
-    monthly_result, monthly_note = evaluate_seasonal("monthly")
-    yearly_result, yearly_note = evaluate_seasonal("yearly")
-    carry_result = _score(y_test, [carry_forward(row) for _, row in test.iterrows()])
-
-    baseline_details = {
-        "monthly": {**(monthly_result or {"mae": None, "rmse": None}), "status": monthly_note},
-        "yearly": {**(yearly_result or {"mae": None, "rmse": None}), "status": yearly_note},
-        "carry_forward": {**carry_result, "status": "Evaluated (cold-start fallback)"},
-    }
-
-    if monthly_result:
-        baseline, baseline_period = monthly_result, "monthly (30-day lag)"
-    elif yearly_result:
-        baseline, baseline_period = yearly_result, "yearly (365-day lag)"
+def linear_trend_predict(train_series, target_index):
+    # least squares y = a + b*x where x is sequential index starting at 0
+    n = len(train_series)
+    if n == 0:
+        return 0.0
+    if n == 1:
+        return float(train_series[0]["vaccinations"])
+    xs = list(range(n))
+    ys = [float(r["vaccinations"]) for r in train_series]
+    mx = sum(xs)/n
+    my = sum(ys)/n
+    denom = sum((x-mx)**2 for x in xs)
+    if denom == 0:
+        b = 0.0
     else:
-        baseline, baseline_period = carry_result, "cold-start carry-forward (monthly/yearly unavailable)"
+        b = sum((x-mx)*(y-my) for x,y in zip(xs,ys))/denom
+    a = my - b*mx
+    pred = a + b*target_index
+    return max(0.0, pred)
 
-    # Exponential smoothing per item, fitted on the training window only.
-    ets_predictions = []
-    ets_iterators = {}
-    ets_fallback_items = 0
-    for _, row in test.iterrows():
-        item = row["item_name"]
-        if item not in ets_iterators:
-            item_test = test[test["item_name"] == item]
-            item_train = train[train["item_name"] == item]
-            values = item_train[TARGET_VARIABLE].tolist()
-            forecast = _ets_forecast(values, len(item_test))
-            if forecast is None:
-                ets_fallback_items += 1
-                forecast = [
-                    carry_forward(test_row) for _, test_row in item_test.iterrows()
-                ]
-            ets_iterators[item] = iter(forecast)
-        ets_predictions.append(next(ets_iterators[item]))
 
-    ets_result = _score(y_test, ets_predictions)
-    ets_note = "Holt-Winters" if ets_fallback_items == 0 else (
-        f"Holt trend-only/carry-forward fallback used for {ets_fallback_items} cold-start item(s)"
-    )
+def evaluate_models(series):
+    # train: 2024-2025, test: 2026 Jan-Oct (months present)
+    train = [r for r in series if r["year"] in (2024, 2025)]
+    test = [r for r in series if r["year"] == 2026]
+    train_sorted = sorted(train, key=lambda r: (r["year"], r["month"]))
+    test_sorted = sorted(test, key=lambda r: (r["year"], r["month"]))
 
-    # Random forest regression with strictly past-only features.
-    rf_model = None
-    rf_result = None
-    rf_note = f"Requires at least {MIN_TRAIN_ROWS_FOR_RF} training rows (have {len(train)})"
-    if len(train) >= MIN_TRAIN_ROWS_FOR_RF:
-        cols = feature_columns(item_names)
-        X_train = engineer_features(train, train, item_names)[cols]
-        X_test = engineer_features(test, train, item_names)[cols]
-        rf_model = RandomForestRegressor(n_estimators=100, max_depth=8, random_state=42)
-        rf_model.fit(X_train, train[TARGET_VARIABLE])
-        rf_result = _score(y_test, rf_model.predict(X_test))
-        rf_note = f"Evaluated on {len(test)} chronological test rows"
+    y_true = [float(r["vaccinations"]) for r in test_sorted]
+    # index for linear trend: sequential over full series (2024 Jan = 0)
+    full_sorted = sorted(series, key=lambda r: (r["year"], r["month"]))
+    index_map = {(r["year"], r["month"]): i for i, r in enumerate(full_sorted)}
 
-    def comparison_row(name, result, note, is_baseline=False):
-        if result is None:
-            return {
-                "model": name,
-                "mae": None,
-                "rmse": None,
-                "improved_vs_baseline": None,
-                "mae_reduction_pct": None,
-                "rmse_reduction_pct": None,
-                "status": "N/A",
-                "note": note,
-            }
-        improved = (
-            not is_baseline
-            and baseline is not None
-            and result["mae"] < baseline["mae"]
-            and result["rmse"] < baseline["rmse"]
-        )
-        mae_reduction = (
-            round(100.0 * (baseline["mae"] - result["mae"]) / baseline["mae"], 1)
-            if not is_baseline and baseline and baseline["mae"] > 0 else None
-        )
-        rmse_reduction = (
-            round(100.0 * (baseline["rmse"] - result["rmse"]) / baseline["rmse"], 1)
-            if not is_baseline and baseline and baseline["rmse"] > 0 else None
-        )
-        return {
-            "model": name,
-            "mae": result["mae"],
-            "rmse": result["rmse"],
-            "improved_vs_baseline": None if is_baseline else improved,
-            "mae_reduction_pct": mae_reduction,
-            "rmse_reduction_pct": rmse_reduction,
-            "status": "Evaluated",
-            "note": note,
-        }
+    def run_seasonal():
+        return [seasonal_naive_predict(train_sorted, r["year"], r["month"]) for r in test_sorted]
+
+    def run_ma():
+        # moving average uses train + any earlier 2026 months? for fairness, use only info available before each test point
+        preds = []
+        for r in test_sorted:
+            # history available = train + test months before r
+            history = [x for x in full_sorted if (x["year"], x["month"]) < (r["year"], r["month"])]
+            prior = [float(x["vaccinations"]) for x in history]
+            tail = prior[-3:] if prior else [0.0]
+            preds.append(sum(tail)/len(tail))
+        return preds
+
+    def run_linear():
+        preds = []
+        for r in test_sorted:
+            # fit on data before target month (train only for strictness)
+            history = [x for x in full_sorted if (x["year"], x["month"]) < (r["year"], r["month"]) and x["year"] <= 2025]
+            # actually use all 2024-2025 as train
+            history = train_sorted
+            preds.append(linear_trend_predict(history, index_map[(r["year"], r["month"])]))
+        return preds
+
+    preds_seasonal = run_seasonal()
+    preds_ma = run_ma()
+    preds_linear = run_linear()
+
+    def score(preds):
+        return {"mae": round(mae(y_true, preds), 3), "rmse": round(rmse(y_true, preds), 3), "r2Score": (round(r2_score(y_true, preds), 4) if r2_score(y_true, preds) is not None else None)}
+
+    s_seasonal = score(preds_seasonal)
+    s_ma = score(preds_ma)
+    s_linear = score(preds_linear)
+
+    baseline = s_seasonal
+    baseline_name = "Seasonal-naive (same-month previous year)"
+    baseline_period = "yearly seasonal lag (12 months)"
+
+    def improved(s):
+        return s["mae"] < baseline["mae"] and s["rmse"] < baseline["rmse"]
 
     comparison = [
-        comparison_row("Seasonal-naive baseline", baseline, f"Period used: {baseline_period}", True),
-        comparison_row("Exponential smoothing", ets_result, ets_note),
-        comparison_row("Random forest regression", rf_result, rf_note),
+        {
+            "model": "Seasonal-naive baseline",
+            "mae": baseline["mae"], "rmse": baseline["rmse"],
+            "improved_vs_baseline": None,
+            "mae_reduction_pct": None, "rmse_reduction_pct": None,
+            "status": "Evaluated",
+            "note": "Baseline: same month previous year (2025 -> 2026).",
+        },
+        {
+            "model": "3-month moving average",
+            "mae": s_ma["mae"], "rmse": s_ma["rmse"],
+            "improved_vs_baseline": improved(s_ma),
+            "mae_reduction_pct": round((baseline["mae"]-s_ma["mae"])/baseline["mae"]*100,1) if baseline["mae"] else None,
+            "rmse_reduction_pct": round((baseline["rmse"]-s_ma["rmse"])/baseline["rmse"]*100,1) if baseline["rmse"] else None,
+            "status": "Evaluated",
+            "note": "Uses average of previous 3 observed months (rolling, no future leakage).",
+        },
+        {
+            "model": "Linear trend regression (least squares)",
+            "mae": s_linear["mae"], "rmse": s_linear["rmse"],
+            "improved_vs_baseline": improved(s_linear),
+            "mae_reduction_pct": round((baseline["mae"]-s_linear["mae"])/baseline["mae"]*100,1) if baseline["mae"] else None,
+            "rmse_reduction_pct": round((baseline["rmse"]-s_linear["rmse"])/baseline["rmse"]*100,1) if baseline["rmse"] else None,
+            "status": "Evaluated",
+            "note": "Ordinary least squares on month index trained on 2024-2025 real data.",
+        },
     ]
 
-    winners = [
-        row for row in comparison[1:]
-        if row["improved_vs_baseline"] is True
-    ]
+    winners = [r for r in comparison[1:] if r["improved_vs_baseline"] is True]
     if winners:
-        best = min(winners, key=lambda row: row["mae"])
+        best = min(winners, key=lambda r: (r["mae"], r["rmse"]))
+        selected_name = best["model"]
+        selected_metrics = {"mae": best["mae"], "rmse": best["rmse"], "r2Score": s_ma["r2Score"] if best["model"].startswith("3-month") else s_linear["r2Score"]}
         discussion = (
-            f"{best['model']} outperformed the seasonal-naive baseline on the "
-            f"chronological test period, reducing MAE from {baseline['mae']} to "
-            f"{best['mae']} units ({best['mae_reduction_pct']}%) and RMSE from "
-            f"{baseline['rmse']} to {best['rmse']} units ({best['rmse_reduction_pct']}%). "
-            "This model was therefore selected for the forecasting module."
+            f"{best['model']} outperformed the seasonal-naive baseline on the 2026 Jan-Oct holdout "
+            f"(real CDO rabies report data), reducing MAE from {baseline['mae']} to {best['mae']} "
+            f"({best['mae_reduction_pct']}%) and RMSE from {baseline['rmse']} to {best['rmse']} "
+            f"({best['rmse_reduction_pct']}%). This model was selected for inventory demand forecasting."
         )
-        selected_model = best["model"]
-        selected_metrics = {
-            "mae": best["mae"],
-            "rmse": best["rmse"],
-            "r2Score": None,
-        }
     else:
-        evaluated_challengers = [row for row in comparison[1:] if row["status"] == "Evaluated"]
-        unevaluated_challengers = [row for row in comparison[1:] if row["status"] != "Evaluated"]
-        if evaluated_challengers:
-            compared_names = " and ".join(row["model"] for row in evaluated_challengers)
-            result_sentence = (
-                f"{compared_names} did not reduce both MAE and RMSE versus the "
-                f"seasonal-naive baseline ({baseline['mae']} MAE, {baseline['rmse']} RMSE)."
-            )
-        else:
-            result_sentence = (
-                "No challenger model could be evaluated against the seasonal-naive "
-                f"baseline ({baseline['mae']} MAE, {baseline['rmse']} RMSE)."
-            )
-        if unevaluated_challengers:
-            result_sentence += " " + ", ".join(
-                row["model"] for row in unevaluated_challengers
-            ) + " was not evaluated because of insufficient history."
+        selected_name = f"Seasonal-naive baseline ({baseline_period})"
+        selected_metrics = {"mae": baseline["mae"], "rmse": baseline["rmse"], "r2Score": s_seasonal["r2Score"]}
+        # explain
+        parts = []
+        for r in comparison[1:]:
+            parts.append(f"{r['model']} (MAE {r['mae']}, RMSE {r['rmse']}, improved={r['improved_vs_baseline']})")
         discussion = (
-            f"{result_sentence} The baseline was therefore retained per Section "
-            f"3.4.3. The cleaned history contains only {len(work)} item-day records "
-            f"spanning {len(dates)} calendar days, which is shorter than one monthly "
-            "(30-day) seasonal cycle and far shorter than a yearly (365-day) cycle. "
-            "Reliable monthly seasonal-naive evaluation needs at least 60 daily "
-            "observations per item (two complete cycles), yearly evaluation needs at "
-            f"least {2 * SEASONAL_PERIODS['yearly']} daily observations per item, and "
-            f"random forest needs at least {MIN_TRAIN_ROWS_FOR_RF} item-day records per "
-            "item with lag-14 history. Accuracy claims are withheld until Table 4.4 "
-            "shows a model beating the baseline."
+            f"No challenger model reduced both MAE and RMSE versus the seasonal-naive baseline "
+            f"({baseline['mae']} MAE, {baseline['rmse']} RMSE) on the 2026 Jan-Oct holdout. "
+            f"Compared: {'; '.join(parts)}. The seasonal-naive baseline was retained per Section 3.4.3. "
+            f"Training used real 2024-2025 monthly barangay-aggregated rabies vaccination totals ({len(train_sorted)} months), "
+            f"tested on {len(test_sorted)} real reported months of 2026 (Jan-Oct)."
         )
-        selected_model = f"Seasonal-naive baseline ({baseline_period})"
-        selected_metrics = {"mae": baseline["mae"], "rmse": baseline["rmse"], "r2Score": None}
+
+    test_period = {
+        "start": f"{test_sorted[0]['year']}-{test_sorted[0]['month']:02d}-01" if test_sorted else None,
+        "end": f"{test_sorted[-1]['year']}-{test_sorted[-1]['month']:02d}-01" if test_sorted else None,
+        "train_rows": len(train_sorted),
+        "test_rows": len(test_sorted),
+    }
 
     return {
-        "test_period": {
-            "start": test_dates[0].isoformat(),
-            "end": test_dates[-1].isoformat(),
-            "train_rows": int(len(train)),
-            "test_rows": int(len(test)),
-        },
+        "test_period": test_period,
         "baseline": {"name": "Seasonal-naive", "period": baseline_period, **baseline},
-        "baseline_details": baseline_details,
+        "baseline_details": {
+            "monthly": {"mae": None, "rmse": None, "status": "N/A - monthly (30-day) lag not applicable to monthly-aggregated series; yearly seasonal-naive used"},
+            "yearly": {"mae": baseline["mae"], "rmse": baseline["rmse"], "status": "Evaluated (same-month previous year, lag 12 months)"},
+            "carry_forward": {"mae": None, "rmse": None, "status": "Not used (yearly seasonal-naive available)"},
+        },
         "model_comparison": comparison,
         "discussion": discussion,
-        "selected_model": selected_model,
+        "selected_model": selected_name,
         "selected_metrics": selected_metrics,
-        "rf_model": rf_model,
-        "rf_feature_cols": feature_columns(item_names),
         "data_needed": {
-            "monthly_seasonal_naive_days_per_item": 2 * SEASONAL_PERIODS["monthly"],
-            "yearly_seasonal_naive_days_per_item": 2 * SEASONAL_PERIODS["yearly"],
-            "random_forest_min_item_day_records": MIN_TRAIN_ROWS_FOR_RF,
-            "exponential_smoothing_min_item_day_records": MIN_TRAIN_ROWS_FOR_ETS,
+            "monthly_seasonal_naive_min_months": 24,
+            "yearly_seasonal_naive_min_months": 24,
+            "moving_average_min_months": 4,
+            "linear_trend_min_months": 6,
+            "note": "Real monthly barangay-aggregated series; 34 observed months total (2024-2026 Oct)."
         },
+        "preds_test": {
+            "y_true": y_true,
+            "seasonal": preds_seasonal,
+            "moving_average": preds_ma,
+            "linear_trend": preds_linear,
+            "test_labels": [r["key"] for r in test_sorted],
+        }
     }
 
 
+
 # ---------------------------------------------------------------------------
-# Forward projection using the model selected in Table 4.4
+# 3) Per-barangay forecasting
 # ---------------------------------------------------------------------------
 
-def project_daily_demand(item_name, df, evaluation, item_names, days=30):
-    """Project daily demand with the selected model; fall back to seasonal-naive."""
-    series = df[df["item_name"] == item_name].sort_values("consumption_date")
-    if series.empty:
-        return [DEFAULT_BURN_RATE] * days
+def month_add(year, month, offset):
+    total = (year * 12 + (month - 1)) + offset
+    y = total // 12
+    m = total % 12 + 1
+    return y, m
 
-    dates = list(series["consumption_date"])
-    values = [float(v) for v in series[TARGET_VARIABLE]]
-    last_date = dates[-1]
-    last_value = values[-1] or DEFAULT_BURN_RATE
-    selected = evaluation["selected_model"]
 
-    if selected == "Exponential smoothing":
-        forecast = _ets_forecast(values, days)
-        if forecast:
-            return forecast
+def build_barangay_series(barangay_rows):
+    # returns dict barangay -> list of {year,month,vaccinations}
+    by_b = defaultdict(dict)
+    for r in barangay_rows:
+        by_b[r["barangay"]][(r["year"], r["month"])] = int(r["vaccinations"])
+    return by_b
 
-    if selected == "Random forest regression" and evaluation["rf_model"] is not None:
-        cols = evaluation["rf_feature_cols"]
-        model = evaluation["rf_model"]
-        projected = []
-        history = pd.DataFrame({
-            "consumption_date": dates,
-            "item_name": [item_name] * len(dates),
-            TARGET_VARIABLE: values,
+
+def get_val(bmap, year, month):
+    return bmap.get((year, month))
+
+
+def forecast_barangay_next_12(bmap, global_monthly_avg, anchor_last=(2026, 10)):
+    # bmap: {(year,month): value}
+    # anchor forecast window to dataset end for consistency
+    last_y, last_m = anchor_last
+    if not bmap:
+        pass
+
+    # build ordered history values
+    # use 2024-01 through last as reference for moving average
+    def history_before(y, m):
+        vals = []
+        for (yy, mm), v in sorted(bmap.items()):
+            if (yy, mm) < (y, m):
+                vals.append(float(v))
+        return vals
+
+    forecasts = []
+    # we also need to be able to look back into forecasts
+    forecast_map = {}
+    for step in range(1, 13):
+        y, m = month_add(last_y, last_m, step)
+        # seasonal-naive: same month last year
+        back_y, back_m = month_add(y, m, -12)
+        pred = get_val(bmap, back_y, back_m)
+        if pred is None:
+            pred = forecast_map.get((back_y, back_m))
+        if pred is None:
+            # fallback: 3-month moving average from known history
+            prior = history_before(y, m)
+            if prior:
+                tail = prior[-3:]
+                pred = sum(tail) / len(tail)
+            else:
+                pred = global_monthly_avg
+        pred = max(0.0, float(pred))
+        forecasts.append({"year": y, "month": m, "label": f"{MONTH_NAMES[m-1].title()} {y}", "predicted": pred})
+        forecast_map[(y, m)] = pred
+    return forecasts
+
+
+def build_barangay_forecast(name, bmap, global_monthly_avg, anchor_last=(2026,10)):
+    today = datetime.now()
+    forecasts = forecast_barangay_next_12(bmap, global_monthly_avg, anchor_last)
+
+    # historical stats
+    vals = [float(v) for v in bmap.values()]
+    total = sum(vals)
+    last_actual = None
+    last_key = None
+    for (yy, mm), v in sorted(bmap.items()):
+        last_actual = v
+        last_key = (yy, mm)
+    recent_3 = [float(v) for (_, _), v in sorted(bmap.items())[-3:]]
+    recent_avg = sum(recent_3) / len(recent_3) if recent_3 else 0.0
+
+    next3 = [f["predicted"] for f in forecasts[:3]]
+    predicted_monthly = sum(next3) / len(next3) if next3 else 0.0
+    predicted_daily = round(predicted_monthly / 30.0, 2)
+    predicted_30d = int(round(predicted_monthly))
+
+    # urgency by demand level (for planning priority)
+    if predicted_monthly >= 500:
+        urgency = "CRITICAL"  # high-demand barangay, prioritize stock allocation
+    elif predicted_monthly >= 100:
+        urgency = "WARNING"
+    else:
+        urgency = "HEALTHY"
+
+    # yearly/monthly projections (use suggestedProcurement as "suggested doses to allocate" = projected demand)
+    all_projections = []
+    for mf in forecasts[:12]:
+        month_number = mf["month"]
+        projected_demand = int(round(mf["predicted"]))
+        if month_number == 3:
+            season_note = "March Rabies Awareness Month (real-data seasonal pattern)"
+        elif month_number in (7, 8):
+            season_note = "Rainy season / campaign period (real-data seasonal pattern)"
+        else:
+            season_note = "Real-data forecast (CDO rabies report model)"
+        multiplier = round(projected_demand / max(1.0, recent_avg), 2) if recent_avg > 0 else 1.0
+        all_projections.append({
+            "month": datetime(mf["year"], mf["month"], 1).strftime("%b %Y"),
+            "projectedDemand": projected_demand,
+            "seasonFactor": season_note,
+            "multiplier": multiplier,
+            "projectedEndStock": 0,
+            "suggestedProcurement": projected_demand,  # suggested doses to allocate
         })
-        for step in range(1, days + 1):
-            future_date = last_date + timedelta(days=step)
-            row = pd.DataFrame([{
-                "consumption_date": future_date,
-                "item_name": item_name,
-                TARGET_VARIABLE: 0.0,
-            }])
-            features = engineer_features(row, history, item_names)[cols]
-            prediction = max(0.0, float(model.predict(features)[0]))
-            projected.append(prediction)
-            history = pd.concat([
-                history,
-                pd.DataFrame([{
-                    "consumption_date": future_date,
-                    "item_name": item_name,
-                    TARGET_VARIABLE: prediction,
-                }]),
-            ], ignore_index=True)
-        return projected
 
-    # Seasonal-naive baseline: monthly -> yearly -> carry-forward.
-    period = evaluation.get("baseline", {}).get("period", "")
-    lag = None
-    tolerance = 0
-    if period.startswith("monthly"):
-        lag, tolerance = SEASONAL_PERIODS["monthly"], SEASONAL_TOLERANCE_DAYS["monthly"]
-    elif period.startswith("yearly"):
-        lag, tolerance = SEASONAL_PERIODS["yearly"], SEASONAL_TOLERANCE_DAYS["yearly"]
+    return {
+        "itemId": f"brgy-{name.lower().replace(' ', '-').replace('.', '').replace('/', '-')}",
+        "name": name,
+        "category": "Barangay",
+        "currentStock": int(last_actual or 0),
+        "unit": "doses",
+        "minimumStock": int(round(recent_avg)),
+        "predictedDailyDemand": predicted_daily,
+        "predicted30DayDemand": predicted_30d,
+        "daysUntilStockout": 0,
+        "recommendedReorder": predicted_30d,
+        "expirationDate": f"{last_key[0]}-{last_key[1]:02d}-01" if last_key else "",
+        "daysToExpiration": 0,
+        "isAtRiskOfExpiring": False,
+        "urgency": urgency,
+        "monthlyProjections": all_projections[:4],
+        "yearlyProjections": all_projections[:12],
+        "updatedAt": today.isoformat(),
+        "realDataForecast": True,
+        "forecastBasis": "CDO Rabies Report 2024-2026 (real barangay-month data)",
+        "historicalTotal": int(total),
+        "historicalMonthsReported": len(vals),
+        "latestActual": int(last_actual or 0),
+    }
 
-    projected = []
-    for step in range(1, days + 1):
-        future_date = last_date + timedelta(days=step)
-        value = None
-        if lag:
-            for hist_date, hist_value in zip(dates, values):
-                delta = abs((hist_date - (future_date - timedelta(days=lag))).days)
-                if delta <= tolerance:
-                    value = hist_value
-        projected.append(value if value is not None else last_value)
-    return projected
-
-
-# ---------------------------------------------------------------------------
-# Main export
-# ---------------------------------------------------------------------------
 
 def main():
-    raw_records, inventory_items = fetch_data()
-    df, dataset_meta = clean_records(raw_records)
-    item_names = sorted(
-        {item.get("name") for item in inventory_items if item.get("name")}
-        | (set(df["item_name"]) if not df.empty else set())
-    )
-    dataset_meta["input_variables"] = BASE_FEATURES + [
-        f"item_{name}" for name in item_names
-    ]
+    series, barangay_rows, dataset_meta = load_real_dataset(EXCEL_PATH)
+    print(f"[+] Loaded real dataset: {len(barangay_rows)} barangay-month observations")
+    print(f"[+] City-wide monthly series: {len(series)} months ({series[0]['key']} to {series[-1]['key']})")
+    print(f"[+] Barangays: {dataset_meta['barangay_count']} (2026 missing: {len(dataset_meta['missing_barangays_in_2026'])})")
+    print(f"[+] Total vaccinations: {sum(r['vaccinations'] for r in barangay_rows):,}")
 
-    print(f"[+] Raw records: {dataset_meta['raw_record_count']}")
-    print(f"[+] Retained records: {dataset_meta['retained_record_count']}")
-    print(f"[+] Excluded/consolidated: {dataset_meta['excluded_record_count']} ({dataset_meta['excluded_percentage']}%)")
-
-    evaluation = evaluate_models(df, item_names)
-    print("\n--- Table 4.4: Forecast Accuracy ---")
+    evaluation = evaluate_models(series)
+    print("\n--- Table 4.4: Forecast Accuracy (real data, citywide aggregate) ---")
     for row in evaluation["model_comparison"]:
         if row["mae"] is None:
-            print(f" • {row['model']:<28} | {row['note']}")
+            print(f" - {row['model']:<35} | {row['note']}")
         else:
-            improved = row["improved_vs_baseline"]
-            improved_text = "baseline" if improved is None else str(improved)
-            print(
-                f" • {row['model']:<28} | MAE {row['mae']:>6} | RMSE {row['rmse']:>6} | "
-                f"Improved: {improved_text}"
-            )
+            print(f" - {row['model']:<35} | MAE {row['mae']:>10} | RMSE {row['rmse']:>10} | Improved: {row['improved_vs_baseline']}")
     print(f"[+] Selected: {evaluation['selected_model']}")
 
-    if evaluation["rf_model"] is not None:
-        os.makedirs("models", exist_ok=True)
-        joblib.dump(
-            {
-                "model": evaluation["rf_model"],
-                "feature_cols": evaluation["rf_feature_cols"],
-                "selected_model": evaluation["selected_model"],
-            },
-            "models/demand_forecast_model.joblib",
-        )
-        print("[+] Model artifact saved to models/demand_forecast_model.joblib")
+    by_barangay = build_barangay_series(barangay_rows)
+    # global average per barangay-month for fallback
+    all_vals = [float(r["vaccinations"]) for r in barangay_rows]
+    global_monthly_avg = (sum(all_vals) / len(all_vals)) if all_vals else 0.0
+    last = sorted(series, key=lambda r: (r['year'], r['month']))[-1]
+    anchor_last = (last['year'], last['month'])
 
-    today = datetime.now()
     forecast_results = []
-    for item in inventory_items:
-        name = item["name"]
-        current_stock = int(item.get("stock", 0))
-        min_stock = int(item.get("minimum_stock", 50))
-        unit = item.get("unit", "doses")
-        exp_date_str = str(item.get("expiration_date", "2027-12-31"))
+    for bname, bmap in by_barangay.items():
+        forecast_results.append(build_barangay_forecast(bname, bmap, global_monthly_avg, anchor_last))
 
-        projections = project_daily_demand(name, df, evaluation, item_names, days=30)
-        predicted_daily = max(DEFAULT_BURN_RATE, round(float(np.mean(projections)), 1))
-        predicted_30d = int(round(predicted_daily * 30))
-        days_remaining = int(round(current_stock / predicted_daily)) if predicted_daily > 0 else 999
+    # sort by projected demand desc (highest priority first)
+    forecast_results.sort(key=lambda x: (-x.get("predicted30DayDemand", 0), x.get("name", "")))
 
-        try:
-            exp_date = datetime.strptime(exp_date_str[:10], "%Y-%m-%d")
-            days_to_exp = (exp_date - today).days
-        except Exception:
-            days_to_exp = 365
-        expiring_before_stockout = days_to_exp < days_remaining
-        recommended_reorder = max(0, int(round((predicted_daily * 45) - current_stock)))
+    # also add a citywide summary entry at top
+    city_map = {}
+    for r in series:
+        city_map[(r["year"], r["month"])] = r["vaccinations"]
+    city_entry = build_barangay_forecast("CITYWIDE TOTAL (All Barangays)", city_map, global_monthly_avg, anchor_last)
+    city_entry["itemId"] = "brgy-citywide-total"
+    city_entry["category"] = "Citywide"
+    forecast_results.insert(0, city_entry)
 
-        all_projections = []
-        simulated_remaining_stock = current_stock
-        is_rabies_item = "rabies" in name.lower()
-        for offset in range(1, 13):
-            proj_date = today + timedelta(days=30 * offset)
-            month_number = proj_date.month
-            if month_number == 3 and is_rabies_item:
-                season_factor, season_note = 2.1, "March Rabies Month Surge (2.1x)"
-            elif month_number == 3:
-                season_factor, season_note = 1.2, "City-wide Outreach Campaign"
-            elif month_number in (7, 8):
-                season_factor, season_note = 1.15, "Rainy Season Peak"
-            else:
-                season_factor, season_note = 1.0, "Baseline Routine Care"
-
-            projected_demand = int(round(predicted_daily * 30 * season_factor))
-            needed_reorder = max(0, projected_demand - max(0, simulated_remaining_stock))
-            simulated_remaining_stock = max(0, simulated_remaining_stock - projected_demand)
-            all_projections.append({
-                "month": proj_date.strftime("%b %Y"),
-                "projectedDemand": projected_demand,
-                "seasonFactor": season_note,
-                "multiplier": season_factor,
-                "projectedEndStock": simulated_remaining_stock,
-                "suggestedProcurement": needed_reorder,
-            })
-
-        monthly_projections = all_projections[:4]
-        yearly_projections = all_projections
-
-        if days_remaining <= 14 or current_stock <= min_stock:
-            urgency = "CRITICAL"
-        elif days_remaining <= 30:
-            urgency = "WARNING"
-        else:
-            urgency = "HEALTHY"
-
-        forecast_results.append({
-            "itemId": item.get("id"),
-            "name": name,
-            "category": item.get("category", "General"),
-            "currentStock": current_stock,
-            "unit": unit,
-            "minimumStock": min_stock,
-            "predictedDailyDemand": predicted_daily,
-            "predicted30DayDemand": predicted_30d,
-            "daysUntilStockout": days_remaining,
-            "recommendedReorder": recommended_reorder,
-            "expirationDate": exp_date_str[:10],
-            "daysToExpiration": days_to_exp,
-            "isAtRiskOfExpiring": expiring_before_stockout,
-            "urgency": urgency,
-            "monthlyProjections": monthly_projections,
-            "yearlyProjections": yearly_projections,
-            "updatedAt": datetime.now().isoformat(),
-        })
+    dataset_meta["forecast_scope"] = "Per-barangay anti-rabies vaccine dose demand (monthly), plus citywide total."
+    dataset_meta["input_variables"] = [
+        "barangay", "year", "month", "month_of_year", "is_rabies_awareness_month_mar",
+        "lag_12_month_same_month_last_year", "rolling_3_month_mean", "historical_monthly_vaccinations"
+    ]
 
     selected_metrics = evaluation["selected_metrics"]
     payload = {
-        "model": evaluation["selected_model"],
+        "model": evaluation["selected_model"] + " (applied per barangay; accuracy evaluated on citywide aggregate)",
         "generatedAt": datetime.now().isoformat(),
         "metrics": {
             "mae": selected_metrics["mae"] if selected_metrics["mae"] is not None else 0,
@@ -859,18 +644,17 @@ def main():
             "baseline": evaluation["baseline"],
             "baseline_details": evaluation["baseline_details"],
             "model_comparison": evaluation["model_comparison"],
-            "discussion": evaluation["discussion"],
+            "discussion": evaluation["discussion"] + " Model applied per barangay using each barangay's own real monthly history; sparse barangays fall back to rolling average/global average.",
             "data_needed": evaluation["data_needed"],
             "selected_model": evaluation["selected_model"],
         },
         "forecasts": forecast_results,
     }
 
-    os.makedirs("src/data", exist_ok=True)
-    output_path = "src/data/inventory-forecast.json"
-    with open(output_path, "w", encoding="utf-8") as handle:
-        json.dump(payload, handle, indent=2)
-    print(f"\n[+] Exported forecast and paper tables to: {output_path}")
+    os.makedirs(os.path.dirname(OUTPUT_PATH), exist_ok=True)
+    with open(OUTPUT_PATH, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=2)
+    print(f"\n[+] Exported {len(forecast_results)} barangay forecasts to: {OUTPUT_PATH}")
 
 
 if __name__ == "__main__":

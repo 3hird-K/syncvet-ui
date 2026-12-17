@@ -1,15 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import {
-  TrendingDown,
-  LineChart,
-  AlertTriangle,
-  RefreshCw,
-  Calendar,
-  Layers,
-  Package,
-} from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { LineChart, RefreshCw, Search, AlertTriangle } from "lucide-react";
 import {
   Card,
   CardContent,
@@ -19,6 +11,16 @@ import {
 } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import { TablePagination } from "@/components/dashboard/table-pagination";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 
@@ -58,7 +60,7 @@ interface ForecastPayload {
     rmse?: number;
     r2Score: number | null;
   };
-  dataset?: Record<string, unknown> | null;
+  dataset?: { period_start?: string; period_end?: string; source?: string; barangay_count?: number } | null;
   accuracy?: Record<string, unknown> | null;
   forecasts: ForecastItem[];
   refreshedVia?: string;
@@ -67,40 +69,34 @@ interface ForecastPayload {
 export function InventoryForecastCard() {
   const [data, setData] = useState<ForecastPayload | null>(null);
   const [loading, setLoading] = useState(true);
-  const [viewMode, setViewMode] = useState<"monthly" | "yearly">("monthly");
+  const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
 
   const fetchForecast = async (isUserTriggered = false) => {
     setLoading(true);
     let toastId: string | number | undefined;
-
     if (isUserTriggered) {
-      toastId = toast.loading("Updating stock estimates with latest records...");
+      toastId = toast.loading("Updating barangay demand forecast...");
     }
-
     try {
       const res = isUserTriggered
         ? await fetch("/api/inventory/forecast", { method: "POST" })
         : await fetch("/api/inventory/forecast");
-
       if (res.ok) {
         const json = await res.json();
         setData(json);
-
         if (isUserTriggered) {
-          toast.success("Stock Forecast Updated", {
+          toast.success("Forecast Updated", {
             id: toastId,
-            description: "Updated with latest clinic inventory and visit records.",
+            description: "Updated using the latest real barangay vaccination data.",
           });
         }
-      } else {
-        if (isUserTriggered) {
-          toast.error("Could not update forecast", { id: toastId });
-        }
+      } else if (isUserTriggered) {
+        toast.error("Could not update forecast", { id: toastId });
       }
     } catch {
-      if (isUserTriggered) {
-        toast.error("Network error while updating forecast", { id: toastId });
-      }
+      if (isUserTriggered) toast.error("Network error while updating forecast", { id: toastId });
     } finally {
       setLoading(false);
     }
@@ -110,255 +106,156 @@ export function InventoryForecastCard() {
     fetchForecast(false);
   }, []);
 
+  const rows = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const list = (data?.forecasts || []).filter(
+      (f) => !q || f.name.toLowerCase().includes(q) || (f.category || "").toLowerCase().includes(q)
+    );
+    return list;
+  }, [data, search]);
+
+  useEffect(() => { setPage(1); }, [search, pageSize]);
+
+  const totalPages = Math.max(1, Math.ceil(rows.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const pagedRows = rows.slice((safePage - 1) * pageSize, safePage * pageSize);
+
   if (!data || !data.forecasts || data.forecasts.length === 0) {
     return null;
   }
 
-  const criticalItems = data.forecasts.filter((f) => f.urgency === "CRITICAL");
-  const expiringItems = data.forecasts.filter((f) => f.isAtRiskOfExpiring);
+  const criticalCount = data.forecasts.filter((f) => f.urgency === "CRITICAL").length;
 
   return (
     <Card className="border-indigo-500/20 bg-linear-to-br from-indigo-500/5 via-background to-muted/20 shadow-xs">
       <CardHeader className="px-6 py-4 pb-3">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div className="space-y-1">
             <div className="flex items-center gap-2 flex-wrap">
               <span className="p-1 rounded-md bg-indigo-500/10 text-indigo-500">
                 <LineChart className="size-4" />
               </span>
               <CardTitle className="text-base font-semibold tracking-tight text-foreground">
-                Smart Stock & Demand Forecast
+                Barangay Vaccine Demand Forecast
               </CardTitle>
               <Badge variant="outline" className="text-[11px] font-normal border-indigo-500/30 text-indigo-500 bg-indigo-500/10">
-                Automated Estimates
+                Real Data (2024–2026)
               </Badge>
             </div>
             <CardDescription className="text-xs text-muted-foreground">
-              Projects monthly and yearly medicine and vaccine needs from past clinic visits and tells you when to reorder before running out.
+              Per-barangay projected anti-rabies vaccine dose demand based on real CDO rabies vaccination records (2024–2026).
             </CardDescription>
           </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            {/* View Mode Toggle: Monthly vs Yearly */}
-            <div className="flex items-center bg-muted/40 p-0.5 rounded-lg border border-border/60 text-xs">
-              <button
-                type="button"
-                onClick={() => setViewMode("monthly")}
-                className={cn(
-                  "px-2.5 py-1 rounded-md transition-all cursor-pointer flex items-center gap-1.5 text-xs",
-                  viewMode === "monthly"
-                    ? "bg-background text-foreground font-medium shadow-xs"
-                    : "text-muted-foreground hover:text-foreground"
-                )}
-              >
-                <Calendar className="size-3 text-indigo-500" />
-                Monthly Needs
-              </button>
-              <button
-                type="button"
-                onClick={() => setViewMode("yearly")}
-                className={cn(
-                  "px-2.5 py-1 rounded-md transition-all cursor-pointer flex items-center gap-1.5 text-xs",
-                  viewMode === "yearly"
-                    ? "bg-background text-foreground font-medium shadow-xs"
-                    : "text-muted-foreground hover:text-foreground"
-                )}
-              >
-                <LineChart className="size-3 text-indigo-500" />
-                Yearly Outlook
-              </button>
-            </div>
-
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => fetchForecast(true)}
-              disabled={loading}
-              className="h-8 text-xs cursor-pointer gap-1.5"
-            >
-              <RefreshCw className={`size-3.5 ${loading ? "animate-spin" : ""}`} />
-              Refresh
-            </Button>
-          </div>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => fetchForecast(true)}
+            disabled={loading}
+            className="h-8 text-xs cursor-pointer gap-1.5 shrink-0"
+          >
+            <RefreshCw className={`size-3.5 ${loading ? "animate-spin" : ""}`} />
+            Refresh
+          </Button>
         </div>
       </CardHeader>
 
-      <CardContent className="px-6 pb-5 pt-1 space-y-4">
-        {/* VIEW 1: MONTHLY NEEDS */}
-        {viewMode === "monthly" ? (
-          /* MONTHLY NEEDS */
-          <div className="space-y-3">
-            <div className="rounded-lg border bg-card/60 backdrop-blur-xs overflow-hidden">
-              <div className="p-3 bg-muted/30 border-b flex items-center justify-between text-xs font-semibold text-muted-foreground">
-                <span className="flex items-center gap-1.5">
-                  <Package className="size-3.5 text-indigo-500" />
-                  Medicine / Vaccine Name
-                </span>
-                <span>Next 4 Months: Expected Usage & Order Recommendations</span>
-              </div>
-
-              <div className="divide-y divide-border/50">
-                {data.forecasts.slice(0, 6).map((item) => (
-                  <div key={item.itemId + item.name} className="p-3.5 hover:bg-muted/10 transition-colors">
-                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 mb-2.5">
-                      <div className="flex items-center gap-2">
-                        <span className="font-semibold text-xs text-foreground">
-                          {item.name}
-                        </span>
-                        <Badge variant="outline" className="text-[10px] py-0 px-1.5 text-muted-foreground">
-                          In Storage: {item.currentStock} {item.unit}
-                        </Badge>
-                      </div>
-                      <span className="text-[11px] text-muted-foreground">
-                        Monthly need: <strong className="text-foreground">~{item.predicted30DayDemand} {item.unit}</strong>
-                      </span>
-                    </div>
-
-                    {/* Monthly Timeline Cards */}
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                      {(item.monthlyProjections || []).map((m, idx) => {
-                        const isSurge = m.multiplier > 1.5;
-                        return (
-                          <div
-                            key={idx}
-                            className={cn(
-                              "p-2.5 rounded-md border text-xs flex flex-col justify-between",
-                              isSurge
-                                ? "border-amber-500/30 bg-amber-500/5 dark:bg-amber-950/20"
-                                : "border-border/60 bg-muted/20"
-                            )}
-                          >
-                            <div className="flex items-center justify-between">
-                              <span className="font-semibold text-[11px] text-foreground">{m.month}</span>
-                              {isSurge && (
-                                <Badge variant="outline" className="text-[9px] px-1 py-0 border-amber-500/40 text-amber-500 bg-amber-500/10">
-                                  Peak Demand Season
-                                </Badge>
-                              )}
-                            </div>
-
-                            <div className="mt-2 space-y-0.5">
-                              <div className="text-[11px] text-muted-foreground">
-                                Expected Use: <strong className="text-foreground">{m.projectedDemand} {item.unit}</strong>
-                              </div>
-                              <div className="text-[10px] text-muted-foreground truncate" title={m.seasonFactor}>
-                                {m.seasonFactor.replace("Surge (2.1x)", "Campaign Month")}
-                              </div>
-                            </div>
-
-                            <div className="mt-2 pt-1.5 border-t border-border/40 text-[10px] flex items-center justify-between">
-                              <span className="text-muted-foreground">Order Needed:</span>
-                              <span className={m.suggestedProcurement > 0 ? "font-semibold text-indigo-500" : "text-emerald-500"}>
-                                {m.suggestedProcurement > 0 ? `+${m.suggestedProcurement} ${item.unit}` : "Covered"}
-                              </span>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
+      <CardContent className="px-6 pb-4 pt-1 space-y-3">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+          <div className="relative w-full sm:max-w-xs">
+            <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 size-3.5 text-muted-foreground" />
+            <Input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search barangay..."
+              className="h-9 pl-8 text-xs bg-background"
+            />
           </div>
-        ) : (
-          /* VIEW 2: YEARLY OUTLOOK */
-          <div className="space-y-3">
-            <div className="rounded-lg border bg-card/60 backdrop-blur-xs overflow-hidden">
-              <div className="p-3 bg-muted/30 border-b flex items-center justify-between text-xs font-semibold text-muted-foreground">
-                <span className="flex items-center gap-1.5">
-                  <LineChart className="size-3.5 text-indigo-500" />
-                  Medicine / Vaccine Name
-                </span>
-                <span>Next 12 Months: Expected Usage & Order Recommendations</span>
-              </div>
-
-              <div className="divide-y divide-border/50">
-                {data.forecasts.slice(0, 6).map((item) => (
-                  <div key={item.itemId + item.name} className="p-3.5 hover:bg-muted/10 transition-colors">
-                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 mb-2.5">
-                      <div className="flex items-center gap-2">
-                        <span className="font-semibold text-xs text-foreground">{item.name}</span>
-                        <Badge variant="outline" className="text-[10px] py-0 px-1.5 text-muted-foreground">
-                          In Storage: {item.currentStock} {item.unit}
-                        </Badge>
-                      </div>
-                      <span className="text-[11px] text-muted-foreground">
-                        Projected use: <strong className="text-foreground">{item.predicted30DayDemand} {item.unit} / month</strong>
-                      </span>
-                    </div>
-
-                    {(item.yearlyProjections || []).length === 0 ? (
-                      <div className="text-[11px] text-muted-foreground">
-                        No yearly projection available. Run Refresh to regenerate.
-                      </div>
-                    ) : (
-                      <div className="overflow-x-auto pb-1">
-                        <div className="grid grid-cols-12 gap-2 min-w-[960px]">
-                          {(item.yearlyProjections || []).map((m, idx) => {
-                            const isSurge = m.multiplier > 1.5;
-                            return (
-                              <div
-                                key={idx}
-                                className={cn(
-                                  "p-2 rounded-md border flex flex-col justify-between",
-                                  isSurge
-                                    ? "border-amber-500/30 bg-amber-500/5 dark:bg-amber-950/20"
-                                    : "border-border/60 bg-muted/20"
-                                )}
-                              >
-                                <div>
-                                  <div className="font-semibold text-[10px] text-foreground truncate" title={m.month}>
-                                    {m.month}
-                                  </div>
-                                  <div className="mt-1.5 text-[10px] text-muted-foreground">
-                                    Use: <strong className="text-foreground">{m.projectedDemand}</strong>
-                                  </div>
-                                  <div className="text-[10px] text-muted-foreground truncate" title={m.seasonFactor}>
-                                    {m.seasonFactor.replace("Surge (2.1x)", "Campaign")}
-                                  </div>
-                                </div>
-                                <div className="mt-1.5 pt-1 border-t border-border/40">
-                                  <span className={m.suggestedProcurement > 0 ? "font-semibold text-indigo-500" : "text-emerald-500"}>
-                                    {m.suggestedProcurement > 0 ? `+${m.suggestedProcurement}` : "Covered"}
-                                  </span>
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Forecast summary bar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs text-muted-foreground">
-          <div className="flex items-center gap-4 flex-wrap">
-            <span className="flex items-center gap-1.5">
-              <Layers className="size-3.5 text-indigo-400" />
-              Estimate Margin: <strong className="text-foreground">±{Math.round(data.metrics.mae || 1)} dose(s)</strong>
-            </span>
-            {criticalItems.length > 0 && (
+          <div className="flex items-center gap-3 text-[11px] text-muted-foreground flex-wrap">
+            <span>{data.forecasts.length} barangay(s)</span>
+            {criticalCount > 0 && (
               <span className="flex items-center gap-1 text-rose-500 font-medium">
                 <AlertTriangle className="size-3.5" />
-                {criticalItems.length} item(s) running low soon
+                {criticalCount} high-demand
               </span>
             )}
-            {expiringItems.length > 0 && (
-              <span className="flex items-center gap-1 text-amber-500 font-medium">
-                <TrendingDown className="size-3.5" />
-                {expiringItems.length} batch(es) at risk of expiring before use
-              </span>
-            )}
+            <span>MAE (citywide): ±{Math.round(data.metrics.mae || 0)} doses</span>
           </div>
-          <span className="text-[11px]">
-            Last updated: {new Date(data.generatedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
-          </span>
+        </div>
+
+        <div className="rounded-md border border-border/60 overflow-hidden bg-background/50">
+          <div className="overflow-x-auto">
+            <Table>
+              <TableHeader>
+                <TableRow className="bg-muted/30 hover:bg-muted/30">
+                  <TableHead className="text-[11px] font-semibold">Barangay</TableHead>
+                  <TableHead className="text-[11px] font-semibold text-right">Latest Actual</TableHead>
+                  <TableHead className="text-[11px] font-semibold text-right">Recent Avg / Mo</TableHead>
+                  <TableHead className="text-[11px] font-semibold text-right">Projected Next Mo</TableHead>
+                  <TableHead className="text-[11px] font-semibold text-right">Projected 3-Mo Avg</TableHead>
+                  <TableHead className="text-[11px] font-semibold">Next 3 Months</TableHead>
+                  <TableHead className="text-[11px] font-semibold">Priority</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {pagedRows.map((item) => {
+                  const next3 = (item.monthlyProjections || []).slice(0, 3);
+                  const nextMonth = next3[0];
+                  const priorityLabel = item.urgency === "CRITICAL" ? "High demand" : item.urgency === "WARNING" ? "Moderate" : "Low";
+                  const priorityClass =
+                    item.urgency === "CRITICAL"
+                      ? "text-rose-600 bg-rose-500/10 border-rose-500/30"
+                      : item.urgency === "WARNING"
+                      ? "text-amber-600 bg-amber-500/10 border-amber-500/30"
+                      : "text-emerald-600 bg-emerald-500/10 border-emerald-500/30";
+                  return (
+                    <TableRow key={item.itemId + item.name} className="hover:bg-muted/20">
+                      <TableCell className="text-xs font-medium text-foreground">
+                        <div className="flex items-center gap-2">
+                          <span className="truncate max-w-[240px]" title={item.name}>{item.name}</span>
+                          {item.category === "Citywide" && (
+                            <Badge variant="outline" className="text-[9px] px-1 py-0">Citywide</Badge>
+                          )}
+                        </div>
+                      </TableCell>
+                      <TableCell className="text-xs text-right tabular-nums">{item.currentStock || 0}</TableCell>
+                      <TableCell className="text-xs text-right tabular-nums">{item.minimumStock || 0}</TableCell>
+                      <TableCell className="text-xs text-right tabular-nums font-medium">{nextMonth?.projectedDemand ?? 0}</TableCell>
+                      <TableCell className="text-xs text-right tabular-nums font-medium">{item.predicted30DayDemand || 0}</TableCell>
+                      <TableCell className="text-[11px] text-muted-foreground whitespace-nowrap">
+                        {next3.map((m) => `${m.month.split(" ")[0]}: ${m.projectedDemand}`).join(" · ") || "—"}
+                      </TableCell>
+                      <TableCell>
+                        <Badge variant="outline" className={cn("text-[10px] px-1.5 py-0", priorityClass)}>
+                          {priorityLabel}
+                        </Badge>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+                {pagedRows.length === 0 && (
+                  <TableRow>
+                    <TableCell colSpan={7} className="py-10 text-center text-xs text-muted-foreground">
+                      No barangay matches "{search}".
+                    </TableCell>
+                  </TableRow>
+                )}
+              </TableBody>
+            </Table>
+          </div>
+          <TablePagination
+            page={safePage}
+            totalPages={totalPages}
+            pageSize={pageSize}
+            totalItems={rows.length}
+            itemLabel="barangays"
+            onPageChange={setPage}
+            onPageSizeChange={(size) => { setPageSize(size); setPage(1); }}
+          />
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
+          <span>Source: CDO Rabies Vaccination Report (2024–2026, real data). Model: {data.model}.</span>
+          <span>Last updated: {new Date(data.generatedAt).toLocaleString()}</span>
         </div>
       </CardContent>
     </Card>
